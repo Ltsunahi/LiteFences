@@ -810,3 +810,17 @@ INFO 桌面目录：C:\Users\16\Desktop | C:\Users\Public\Desktop
 
 - `RUSTFLAGS='-D warnings' cargo build --release --features shell --locked --offline`：零警告通过。
 - `cargo test --release --features shell --locked --offline --bin litefences-desktop`：67 项单元测试全部通过（含新增负坐标副屏几何、混合 DPI 布局、色标查找与序列化、常用栏筛选/布局/导航、拉框命中、普通分组排序、多屏策略与全屏矩形检测）。
+
+## 0.3.9（2026-12-01）
+
+### 交互边界修复
+
+1. **清除跨栏残留双焦点**：`overlay/input.rs` 在 `cycle_group`、`click_select`、普通左键点击和右键图标分支统一清除 `recent_selected`，避免常用栏与分组网格同时出现选中框。
+2. **跨栏导航跳过折叠组**：`step_recent_nav` 新增 `first_visible` 参数，常用栏按 `↓` 进入网格时落到首个可见非空图标（全折叠时留在常用栏）。
+3. **拉框多选边缘自动滚动**：`MarqueeState` 新增 `start_content` 内容坐标起点，拖动激活 `TIMER_AUTOSCROLL` 并在 `auto_scroll_tick` 与 `draw_marquee` 中同步更新选区与选框绘制；`hide_panel` 清理定时器。
+4. **移除模式常用栏防穿透**：`WM_LBUTTONDOWN` 对 `in_recent_bar` 点击统一拦截返回，开启移除模式时不再穿透触发空白收起面板。
+
+### 验证记录
+
+- `RUSTFLAGS='-D warnings' cargo build --release --features shell --locked --offline`：零警告通过。
+- `cargo test --release --features shell --locked --offline --bin litefences-desktop`：68 项单元测试全部通过（含更新的 `recent_nav_moves_between_strip_and_grid` 与新增 `marquee_scroll_keeps_content_anchor`）。
