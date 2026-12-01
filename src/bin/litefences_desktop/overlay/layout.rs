@@ -1032,6 +1032,7 @@ pub fn step_recent_nav(
     items_len: usize,
     recent_selected: Option<usize>,
     selected: Option<usize>,
+    first_visible: Option<usize>,
     dx: i32,
     dy: i32,
 ) -> (Option<usize>, Option<usize>) {
@@ -1043,7 +1044,10 @@ pub fn step_recent_nav(
     if recent_len > 0 {
         if let Some(slot) = recent_selected {
             if dy > 0 {
-                return (None, Some(0));
+                return match first_visible {
+                    Some(idx) => (None, Some(idx)),
+                    None => (Some(slot.min(recent_len - 1)), None),
+                };
             }
             if dy < 0 {
                 return (Some(slot.min(recent_len - 1)), None);
@@ -1051,7 +1055,11 @@ pub fn step_recent_nav(
             let next_slot = (slot as i32 + dx).clamp(0, recent_len as i32 - 1) as usize;
             return (Some(next_slot), None);
         }
-        if dy < 0 && selected.is_none_or(|s| s < cols as usize) {
+        if dy < 0
+            && (selected.is_none()
+                || selected == first_visible
+                || selected.is_some_and(|s| s < cols as usize))
+        {
             return (Some(0), None);
         }
     }
@@ -1401,13 +1409,30 @@ mod layout_tests {
     #[test]
     fn recent_nav_moves_between_strip_and_grid() {
         // 网格首行按上箭头进入常用栏第 0 项
-        assert_eq!(super::step_recent_nav(4, 5, 12, None, Some(2), 0, -1), (Some(0), None));
+        assert_eq!(super::step_recent_nav(4, 5, 12, None, Some(2), Some(0), 0, -1), (Some(0), None));
         // 常用栏内部左右切换，不越界
-        assert_eq!(super::step_recent_nav(4, 5, 12, Some(0), None, 1, 0), (Some(1), None));
-        assert_eq!(super::step_recent_nav(4, 5, 12, Some(3), None, 1, 0), (Some(3), None));
-        // 常用栏按下箭头回到网格第 0 项
-        assert_eq!(super::step_recent_nav(4, 5, 12, Some(2), None, 0, 1), (None, Some(0)));
+        assert_eq!(super::step_recent_nav(4, 5, 12, Some(0), None, Some(0), 1, 0), (Some(1), None));
+        assert_eq!(super::step_recent_nav(4, 5, 12, Some(3), None, Some(0), 1, 0), (Some(3), None));
+        // 常用栏按下箭头跳过折叠组，落到第一个可见项
+        assert_eq!(super::step_recent_nav(4, 5, 12, Some(2), None, Some(5), 0, 1), (None, Some(5)));
+        // 第一个可见项按上箭头回到常用栏
+        assert_eq!(super::step_recent_nav(4, 5, 12, None, Some(5), Some(5), 0, -1), (Some(0), None));
+        // 全部分组折叠（无可见项）时按下箭头留在常用栏
+        assert_eq!(super::step_recent_nav(4, 5, 12, Some(2), None, None, 0, 1), (Some(2), None));
         // 非首行按上箭头仍在网格内上移
-        assert_eq!(super::step_recent_nav(4, 5, 12, None, Some(7), 0, -1), (None, Some(2)));
+        assert_eq!(super::step_recent_nav(4, 5, 12, None, Some(7), Some(0), 0, -1), (None, Some(2)));
+    }
+
+    #[test]
+    fn marquee_scroll_keeps_content_anchor() {
+        let tiles = vec![
+            RECT { left: 20, top: 60, right: 120, bottom: 160 },
+            RECT { left: 20, top: 620, right: 120, bottom: 720 },
+        ];
+        // 起点在 y=80（内容坐标 80），滚屏后 scroll=500 且鼠标仍在视图 bottom=200（内容坐标 700）
+        let start_content = (40, 80);
+        let cur_content = (100, 200 + 500);
+        let rect = super::normalized_rect(start_content, cur_content);
+        assert_eq!(super::marquee_hit_items(&tiles, 2, rect), vec![0, 1]);
     }
 }

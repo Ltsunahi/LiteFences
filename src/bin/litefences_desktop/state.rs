@@ -188,10 +188,11 @@ pub struct HeaderDragState {
     pub target: Option<usize>,
 }
 
-/// 空白区域鼠标拉框多选状态（客户区坐标）。
+/// 空白区域鼠标拉框多选状态（含内容坐标起点）。
 #[derive(Clone)]
 pub struct MarqueeState {
     pub start: (i32, i32),
+    pub start_content: (i32, i32),
     pub current: (i32, i32),
     pub active: bool,
     pub additive: bool,

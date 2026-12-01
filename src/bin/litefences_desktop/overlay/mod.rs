@@ -588,6 +588,7 @@ pub fn hide_panel() {
     unsafe {
         KillTimer(app.overlay, TIMER_DROP_NOTICE);
         KillTimer(app.overlay, TIMER_SEARCH);
+        KillTimer(app.overlay, TIMER_AUTOSCROLL);
         ShowWindow(app.overlay, SW_HIDE);
         // 收起后取消置顶，避免残留的 topmost 影响其他窗口。
         SetWindowPos(

@@ -1700,7 +1700,8 @@ pub(super) fn draw_marquee(hdc: HDC, app: &crate::state::App) {
     let Some(marquee) = app.marquee.as_ref().filter(|m| m.active) else {
         return;
     };
-    let rect = super::layout::normalized_rect(marquee.start, marquee.current);
+    let start_view = (marquee.start_content.0, marquee.start_content.1 - app.scroll);
+    let rect = super::layout::normalized_rect(start_view, marquee.current);
     if rect.right <= rect.left || rect.bottom <= rect.top {
         return;
     }

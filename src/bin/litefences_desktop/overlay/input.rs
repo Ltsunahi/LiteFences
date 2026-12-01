@@ -215,8 +215,9 @@ pub fn handle_escape() {
     }
     let app = state();
     if app.marquee.take().is_some() {
-        // SAFETY: 鼠标捕获由本窗口持有。
+        // SAFETY: 鼠标捕获与定时器由本窗口持有。
         unsafe {
+            KillTimer(app.overlay, TIMER_AUTOSCROLL);
             ReleaseCapture();
             InvalidateRect(app.overlay, std::ptr::null(), 0);
         }
@@ -287,12 +288,14 @@ pub fn move_selection(dx: i32, dy: i32) {
         }
         return;
     }
+    let first_visible = ordered_visible_items(app).first().copied();
     let (next_recent, next_grid) = step_recent_nav(
         app.layout.recent_tiles.len(),
         app.layout.cols,
         app.items.len(),
         app.recent_selected,
         app.selected,
+        first_visible,
         dx,
         dy,
     );
@@ -396,7 +399,11 @@ pub fn cycle_group(back: bool) {
         .iter()
         .position(|item| crate::groups::group_of(&app.groups, &item.path) == Some(target))
     {
+        app.recent_selected = None;
         app.selected = Some(first);
+        app.selection.clear();
+        app.selection.push(first);
+        app.selection_anchor = Some(first);
         ensure_selected_visible(app, first);
         // SAFETY: 句柄有效。
         unsafe {
@@ -485,6 +492,7 @@ pub(super) fn click_select(index: usize, ctrl: bool, shift: bool) {
         app.selection.push(index);
         app.selection_anchor = Some(index);
     }
+    app.recent_selected = None;
     app.selected = selection_focus(&app.selection, index);
     app.static_dirty = true;
     log::info(&format!("多选：{} 项", app.selection.len()));
@@ -609,12 +617,33 @@ pub fn remove_selection() -> bool {
     true
 }
 
+fn update_marquee_selection(app: &mut crate::state::App, marquee: &crate::state::MarqueeState) {
+    let top_limit = content_top(app);
+    let cur_c = (marquee.current.0, marquee.current.1.max(top_limit) + app.scroll);
+    let rect = normalized_rect(marquee.start_content, cur_c);
+    let mut hits = marquee_hit_items(&app.layout.tiles, app.items.len(), rect);
+    hits.retain(|&idx| visible(app, idx));
+    let mut next = if marquee.additive {
+        marquee.base_selection.clone()
+    } else {
+        Vec::new()
+    };
+    for idx in hits {
+        if !next.contains(&idx) {
+            next.push(idx);
+        }
+    }
+    app.recent_selected = None;
+    app.selected = next.last().copied();
+    app.selection_anchor = next.first().copied();
+    app.selection = next;
+}
+
 pub(super) fn auto_scroll_tick(hwnd: HWND) {
     let app = state();
-    let Some(drag) = app.drag else {
-        return;
-    };
-    if !drag.active {
+    let dragging = app.drag.is_some_and(|d| d.active);
+    let marqueeing = app.marquee.as_ref().is_some_and(|m| m.active);
+    if !dragging && !marqueeing {
         return;
     }
     let mut point = POINT::default();
@@ -643,9 +672,16 @@ pub(super) fn auto_scroll_tick(hwnd: HWND) {
     }
     app.scroll = next;
     app.static_dirty = true;
-    // 内容滚了、指针没动，目标组可能已经变了；刷新一次，松手时用最新目标。
-    refresh_drag_hover(app, drag.from, point.x, point.y);
-    // SAFETY: 句柄有效；整屏重画一帧，拖拽 ghost 与目标高亮由 paint 负责。
+    if let Some(drag) = app.drag.filter(|d| d.active) {
+        // 内容滚了、指针没动，目标组可能已经变了；刷新一次，松手时用最新目标。
+        refresh_drag_hover(app, drag.from, point.x, point.y);
+    }
+    if let Some(mut marquee) = app.marquee.take() {
+        marquee.current = (point.x, point.y);
+        update_marquee_selection(app, &marquee);
+        app.marquee = Some(marquee);
+    }
+    // SAFETY: 句柄有效；整屏重画一帧，拖拽 ghost / 选框与目标高亮由 paint 负责。
     unsafe {
         InvalidateRect(hwnd, std::ptr::null(), 0);
         UpdateWindow(hwnd);
@@ -765,30 +801,13 @@ pub(super) unsafe extern "system" fn overlay_proc(
                 let (x, y) = mouse_xy(lparam);
                 marquee.current = (x, y);
                 let moved = (x - marquee.start.0).abs() > 4 || (y - marquee.start.1).abs() > 4;
-                if moved {
+                if moved && !marquee.active {
                     marquee.active = true;
+                    // SAFETY: 句柄有效；拉框期间支持边缘自动滚动。
+                    unsafe { SetTimer(hwnd, TIMER_AUTOSCROLL, 30, None) };
                 }
                 if marquee.active {
-                    let top_limit = content_top(app);
-                    let start_c = (marquee.start.0, marquee.start.1.max(top_limit) + app.scroll);
-                    let cur_c = (marquee.current.0, marquee.current.1.max(top_limit) + app.scroll);
-                    let rect = normalized_rect(start_c, cur_c);
-                    let mut hits = marquee_hit_items(&app.layout.tiles, app.items.len(), rect);
-                    hits.retain(|&idx| visible(app, idx));
-                    let mut next = if marquee.additive {
-                        marquee.base_selection.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    for idx in hits {
-                        if !next.contains(&idx) {
-                            next.push(idx);
-                        }
-                    }
-                    app.recent_selected = None;
-                    app.selected = next.last().copied();
-                    app.selection_anchor = next.first().copied();
-                    app.selection = next;
+                    update_marquee_selection(app, &marquee);
                     // SAFETY: 句柄有效；选框覆盖区域需要即时刷新。
                     unsafe {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -952,8 +971,11 @@ pub(super) unsafe extern "system" fn overlay_proc(
             let target = hit_test(x, y);
             let app = state();
             if let Some(marquee) = app.marquee.take() {
-                // SAFETY: 捕获由本窗口持有。
-                unsafe { ReleaseCapture() };
+                // SAFETY: 捕获与定时器由本窗口持有。
+                unsafe {
+                    KillTimer(hwnd, TIMER_AUTOSCROLL);
+                    ReleaseCapture();
+                }
                 if marquee.active {
                     log::info(&format!("拉框多选：{} 项", app.selection.len()));
                     unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
@@ -1161,15 +1183,14 @@ pub(super) unsafe extern "system" fn overlay_proc(
                     close_search();
                     return 0;
                 }
-                if !state().remove_mode {
-                    if let Some(index) = hit_test_recent(state(), x, y) {
+                if in_recent_bar(state(), x, y) {
+                    if !state().remove_mode
+                        && let Some(index) = hit_test_recent(state(), x, y)
+                    {
                         log::info(&format!("点击最近常用项 #{index}"));
                         launch_and_hide(index, false);
-                        return 0;
                     }
-                    if in_recent_bar(state(), x, y) {
-                        return 0;
-                    }
+                    return 0;
                 }
                 // 整条分组标题都能点：若命中下钻入口的「← 上一级」按钮直接返回上一级；
                 // 否则按下先记录，松开没拖动就折叠/展开，拖过就是调顺序。
@@ -1252,6 +1273,7 @@ pub(super) unsafe extern "system" fn overlay_proc(
                         }
                         // 按下先记录，松开时若没拖动就是“打开”，拖动则是排序。
                         let app = state();
+                        app.recent_selected = None;
                         // 点在已有多选里的某一项时保留整组，方便整体拖动；
                         // 点在外面则改成只选这一项。
                         if !app.selection.contains(&index) {
@@ -1291,6 +1313,7 @@ pub(super) unsafe extern "system" fn overlay_proc(
                             };
                             app.marquee = Some(crate::state::MarqueeState {
                                 start: (x, y),
+                                start_content: (x, y.max(content_top(app)) + app.scroll),
                                 current: (x, y),
                                 active: false,
                                 additive: ctrl,
@@ -1337,6 +1360,7 @@ pub(super) unsafe extern "system" fn overlay_proc(
                     && let Some(index) = hit_test_recent(state(), x, y)
                 {
                     let app = state();
+                    app.recent_selected = None;
                     app.selection.clear();
                     app.selection.push(index);
                     app.selection_anchor = Some(index);
@@ -1365,6 +1389,7 @@ pub(super) unsafe extern "system" fn overlay_proc(
                     && visible(state(), index)
                 {
                     let app = state();
+                    app.recent_selected = None;
                     let in_multi =
                         app.selection.len() > 1 && app.selection.contains(&index);
                     let indices = if in_multi {
