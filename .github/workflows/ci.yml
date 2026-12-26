@@ -14,16 +14,19 @@ jobs:
       - name: Toolchain
         run: rustup show
 
-      - name: Build (shell launcher)
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: cargo build --release --features shell --locked
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
 
-      - name: Test (desktop launcher)
-        run: cargo test --release --features shell --locked --bin litefences-desktop -- --nocapture
-
-      - name: Build (v1 prototype)
-        run: cargo build --release --locked
+      - name: Windows self-test
+        shell: pwsh
+        run: |
+          $env:LITEFENCES_DESKTOP_LOG_DIR = Join-Path $env:RUNNER_TEMP 'LiteFences-test'
+          $env:LITEFENCES_DESKTOP_INSTANCE = 'CI'
+          $process = Start-Process ./target/release/litefences.exe -ArgumentList '--self-test' -Wait -PassThru
+          $result = Get-Content "$env:LITEFENCES_DESKTOP_LOG_DIR/launcher.log" -Tail 1
+          Write-Output $result
+          if ($process.ExitCode -ne 0 -or $result -notmatch 'failures=0$') { throw '自检失败' }
 
       - name: Install WiX
         run: |
@@ -35,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          ./scripts/Build-Msi.ps1 -Out dist/LiteFences-x64.msi
+          ./scripts/Build-Msi.ps1
 
       - name: Upload MSI
         uses: actions/upload-artifact@v4

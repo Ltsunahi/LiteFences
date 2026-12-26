@@ -11,7 +11,7 @@
 
   构建（见 scripts\Build-Msi.ps1）：
     wix build packaging\LiteFences.wxs -ext WixToolset.UI.wixext -arch x64 \
-      -d SourceDir=<暂存目录> -d Version=0.2.0 -d LicenseRtf=<LICENSE.rtf 绝对路径> -o out.msi
+      -d SourceDir=<暂存目录> -d Version=0.4.0 -d LicenseRtf=<LICENSE.rtf 绝对路径> -o out.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -34,7 +34,7 @@
 
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="AppIcon" SourceFile="$(var.SourceDir)\LiteFencesDesktop.exe" />
+    <Icon Id="AppIcon" SourceFile="$(var.SourceDir)\litefences.exe" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
     <!-- 安装向导：欢迎 → 许可 → 进度 → 完成；再次运行同一 MSI 时提供修复/卸载。 -->
@@ -55,8 +55,8 @@
     <StandardDirectory Id="DesktopFolder" />
 
     <!-- 程序、说明与许可证 -->
-    <Component Id="MainExecutable" Directory="INSTALLFOLDER" Guid="A65F073D-96F7-4A64-AF4C-F6A8B73D5E64">
-      <File Id="MainExe" Source="$(var.SourceDir)\LiteFencesDesktop.exe" KeyPath="yes" />
+    <Component Id="MainExecutable" Directory="INSTALLFOLDER" Guid="7D86688D-4C89-4F49-908C-7B29CCF4B62E">
+      <File Id="MainExe" Source="$(var.SourceDir)\litefences.exe" KeyPath="yes" />
     </Component>
     <Component Id="ManualFile" Directory="INSTALLFOLDER" Guid="12040A05-C6DD-4DF1-8B36-FDE95944502D">
       <File Id="ManualTxt" Source="$(var.SourceDir)\使用说明.txt" Name="使用说明.txt" KeyPath="yes" />
@@ -69,7 +69,7 @@
          按用户安装时 ARP 在 HKCU，所以写到 HKCU\...\Uninstall\[ProductCode]。 -->
     <Component Id="ArpDisplayIcon" Directory="INSTALLFOLDER" Guid="2E7B7C1A-8F7E-4A64-9A0D-6C1D3C5E9B41">
       <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes">
-        <RegistryValue Type="string" Name="DisplayIcon" Value="[INSTALLFOLDER]LiteFencesDesktop.exe,0" KeyPath="yes" />
+        <RegistryValue Type="string" Name="DisplayIcon" Value="[INSTALLFOLDER]litefences.exe,0" KeyPath="yes" />
       </RegistryKey>
     </Component>
 
@@ -78,7 +78,7 @@
       <Shortcut Id="StartMenuLink"
                 Name="LiteFences"
                 Description="LiteFences 桌面启动器"
-                Target="[INSTALLFOLDER]LiteFencesDesktop.exe"
+                Target="[INSTALLFOLDER]litefences.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon" />
       <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
@@ -105,7 +105,7 @@
       <Shortcut Id="DesktopLink"
                 Name="LiteFences"
                 Description="LiteFences 桌面启动器"
-                Target="[INSTALLFOLDER]LiteFencesDesktop.exe"
+                Target="[INSTALLFOLDER]litefences.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon" />
       <RegistryValue Root="HKCU" Key="Software\Ltsunahi\LiteFences" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />

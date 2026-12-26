@@ -33,20 +33,24 @@ pub struct D2dShared {
 }
 impl D2dShared {
     pub fn new() -> Result<Self> {
-        // SAFETY: 在 UI 线程建立同一硬件设备上的 BGRA 资源链。
+        // SAFETY: 在 UI 线程建立同一设备上的 BGRA 资源链。
         unsafe {
             let mut device = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            )?;
+            // 无硬件适配器的远程桌面和 CI 可以使用系统 WARP。
+            let mut create = |driver| {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )
+            };
+            create(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| create(D3D_DRIVER_TYPE_WARP))?;
             let d3d = device.ok_or(E_FAIL)?;
             let dxgi: IDXGIDevice = d3d.cast()?;
             let factory: ID2D1Factory1 =
@@ -84,7 +88,7 @@ pub struct FenceSurface {
     shared: Rc<D2dShared>,
     chain: IDXGISwapChain1,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
     dc: ID2D1DeviceContext,
     fonts: HashMap<(u32, bool, bool), IDWriteTextFormat>,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
@@ -136,7 +140,7 @@ impl FenceSurface {
                 shared,
                 chain,
                 _target: target,
-                _visual: visual,
+                visual,
                 dc,
                 icons: HashMap::new(),
                 fonts: HashMap::new(),
@@ -145,6 +149,20 @@ impl FenceSurface {
         };
         surface.bind(desc.Width, desc.Height)?;
         Ok(surface)
+    }
+    pub fn fade(&self, visible: bool) -> Result<()> {
+        let (from, to) = if visible { (0., 1.) } else { (1., 0.) };
+        // SAFETY: 动画和效果与目标视觉对象来自同一设备，合成线程负责插值。
+        unsafe {
+            let device = &self.shared.composition;
+            let animation = device.CreateAnimation()?;
+            animation.AddCubic(0., from, (to - from) * 10., 0., 0.)?;
+            animation.End(0.1, to)?;
+            let effect = device.CreateEffectGroup()?;
+            effect.SetOpacity(&animation)?;
+            self.visual.SetEffect(&effect)?;
+            device.Commit()
+        }
     }
     fn bind(&mut self, w: u32, h: u32) -> Result<()> {
         let mut props = properties();

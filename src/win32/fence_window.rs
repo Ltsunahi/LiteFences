@@ -58,13 +58,17 @@ pub enum FenceEvent {
         rolled_up: bool,
     },
     Dropped(usize, Vec<PathBuf>),
-    Remove(usize, PathBuf),
+    RemoveItems(usize, Vec<PathBuf>),
     EnterDirectory(usize, PathBuf),
     GoUp(usize),
     Refresh(usize),
     Delete(usize),
     ThemeChanged(usize),
-    Opened(usize, PathBuf),
+    OpenItem(PathBuf),
+    RunAsAdmin(PathBuf),
+    RevealInExplorer(PathBuf),
+    ShowProperties(PathBuf),
+    CopyPaths(Vec<PathBuf>),
 }
 struct Animation {
     start: Instant,
@@ -127,6 +131,7 @@ thread_local! {
     static WINDOWS:RefCell<HashMap<isize,Weak<Runtime>>>=RefCell::new(HashMap::new());
 }
 const TIMER: usize = 1;
+const HIDE_TIMER: usize = 2;
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -257,6 +262,10 @@ impl FenceWindow {
         let drop = hover.clone();
         WINDOWS.with_borrow_mut(|map| map.insert(hwnd.0 as isize, hover.clone()));
         rt.material();
+        // 入口映射真实目录，不接收会被误认为复制文件的拖放。
+        if rt.state.borrow().spec.is_portal {
+            return Ok(window);
+        }
         drop_target::register_drop_target(
             hwnd,
             Box::new(move |active| {
@@ -277,7 +286,7 @@ impl FenceWindow {
             }),
         )?;
         rt.registered.set(true);
-        window.show(true);
+
         Ok(window)
     }
     pub fn hwnd(&self) -> HWND {
@@ -285,6 +294,20 @@ impl FenceWindow {
     }
     pub fn bounds(&self) -> FenceBounds {
         self.inner.state.borrow().spec.bounds
+    }
+    pub fn quick_show(&self, visible: bool) {
+        // SAFETY: 窗口独占此定时器，反向切换时取消待执行的隐藏。
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd()), HIDE_TIMER);
+        }
+        let animated = self.inner.surface.borrow().fade(visible).is_ok();
+        // SAFETY: 不传回调，淡出结束后由本窗口处理 WM_TIMER。
+        if visible
+            || !animated
+            || unsafe { SetTimer(Some(self.hwnd()), HIDE_TIMER, 100, None) } == 0
+        {
+            self.show(visible);
+        }
     }
     pub fn show(&self, visible: bool) {
         if self.inner.alive.get() {
@@ -604,15 +627,25 @@ impl Runtime {
     fn open(&self, id: usize, item: FenceItem, portal: bool) {
         if portal && item.is_dir {
             (self.emit)(FenceEvent::EnterDirectory(id, item.path));
-        } else if shell::open_item(&item.path) {
-            (self.emit)(FenceEvent::Opened(id, item.path));
+        } else {
+            (self.emit)(FenceEvent::OpenItem(item.path));
         }
     }
     fn menu(&self, x: i32, y: i32) {
         let s = self.state.borrow();
         let id = s.spec.id;
         let portal = s.spec.is_portal;
-        let item = match s.layout.hit_test(x, y) {
+        let target = s.layout.hit_test(x, y);
+        let paths = match target {
+            HitTarget::Tile(i) if s.selected_tiles.contains(&i) => s
+                .selected_tiles
+                .iter()
+                .map(|&j| s.spec.items[j].path.clone())
+                .collect(),
+            HitTarget::Tile(i) => vec![s.spec.items[i].path.clone()],
+            _ => vec![],
+        };
+        let item = match target {
             HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
             _ => None,
         };
@@ -640,6 +673,9 @@ impl Runtime {
             }
             let Ok(menu) = CreatePopupMenu() else { return };
             for (i, label) in labels.iter().enumerate() {
+                if portal && i == 5 {
+                    continue;
+                }
                 let wide = to_wide(label);
                 let _ = AppendMenuW(menu, MF_STRING, i + 1, windows::core::PCWSTR(wide.as_ptr()));
             }
@@ -660,19 +696,11 @@ impl Runtime {
         if let Some(item) = item {
             match cmd {
                 1 => self.open(id, item, portal),
-                2 => {
-                    shell::run_as_admin(&item.path);
-                }
-                3 => {
-                    shell::reveal_in_explorer(&item.path);
-                }
-                4 => {
-                    shell::copy_paths_to_clipboard(&[item.path]);
-                }
-                5 => {
-                    shell::show_properties(&item.path);
-                }
-                6 => (self.emit)(FenceEvent::Remove(id, item.path)),
+                2 => (self.emit)(FenceEvent::RunAsAdmin(item.path)),
+                3 => (self.emit)(FenceEvent::RevealInExplorer(item.path)),
+                4 => (self.emit)(FenceEvent::CopyPaths(paths)),
+                5 => (self.emit)(FenceEvent::ShowProperties(item.path)),
+                6 => (self.emit)(FenceEvent::RemoveItems(id, paths)),
                 _ => {}
             }
         } else {
@@ -843,6 +871,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 s.hovered_tile = None;
                 drop(s);
                 rt.timer();
+            }
+        }
+        WM_TIMER if w.0 == HIDE_TIMER => {
+            // SAFETY: 仅在定时器仍有效时隐藏，忽略已取消的排队消息。
+            unsafe {
+                if KillTimer(Some(hwnd), HIDE_TIMER).is_ok() {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
             }
         }
         WM_TIMER if w.0 == TIMER => rt.tick(false),

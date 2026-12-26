@@ -2,7 +2,7 @@
 #
 # 用法：
 #   .\scripts\Build-Msi.ps1                        # 版本取 Cargo.toml，exe 取 target\release
-#   .\scripts\Build-Msi.ps1 -Version 0.2.0 -Out dist\LiteFences-0.2.0-x64.msi
+#   .\scripts\Build-Msi.ps1 -Version 0.4.0 -Out dist\LiteFences-0.4.0-x64.msi
 #
 # 依赖：dotnet tool install --global wix --version 5.*（或把 wix.exe 放进 PATH）
 [CmdletBinding()]
@@ -21,9 +21,9 @@ if (-not $Version) {
     if (-not $match) { throw 'Cargo.toml 里没找到 version' }
     $Version = $match.Matches[0].Groups[1].Value
 }
-if (-not $Exe) { $Exe = Join-Path $root 'target\release\litefences-desktop.exe' }
+if (-not $Exe) { $Exe = Join-Path $root 'target\release\litefences.exe' }
 if (-not (Test-Path -LiteralPath $Exe)) {
-    throw "找不到 exe：$Exe`n先构建：cargo build --release --features shell --locked"
+    throw "找不到 exe：$Exe`n先构建：cargo build --release --locked"
 }
 if (-not $Out) { $Out = Join-Path $root "dist\LiteFences-$Version-x64.msi" }
 
@@ -36,11 +36,11 @@ if (-not $wix) {
     throw '找不到 wix。先运行：dotnet tool install --global wix --version 5.*'
 }
 
-# 打包目录：exe 改名成安装后的文件名，说明文件跟着一起进包。
+# 打包目录：沿用构建产物文件名，说明文件跟着一起进包。
 $stage = Join-Path $env:TEMP ('litefences-msi-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 try {
-    Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'LiteFencesDesktop.exe') -Force
+    Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'litefences.exe') -Force
     Copy-Item -LiteralPath (Join-Path $root 'packaging\使用说明.txt') -Destination (Join-Path $stage '使用说明.txt') -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt') -Force
     New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
