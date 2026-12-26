@@ -1,0 +1,861 @@
+//! 每个分组由 UI 线程上的 FenceWindow 持有。应用需启用每显示器 DPI 感知并运行消息循环。
+use super::{
+    d2d::*,
+    desktop_host, drop_target, dwm, shell,
+    theme::{self, ColorRgba, FluentPalette},
+    to_wide,
+};
+use crate::model::{
+    config::{FenceBounds, SettingsSection},
+    layout::*,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::PathBuf,
+    rc::{Rc, Weak},
+    sync::OnceLock,
+    time::Instant,
+};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Ole::{OleInitialize, OleUninitialize},
+        },
+        UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::{Result, w},
+};
+
+#[derive(Clone, Debug)]
+pub struct FenceItem {
+    pub path: PathBuf,
+    pub label: String,
+    pub is_dir: bool,
+    pub is_offline: bool,
+}
+pub struct FenceSpec {
+    pub id: usize,
+    pub title: String,
+    pub is_portal: bool,
+    pub can_go_up: bool,
+    /// 始终传入展开时的尺寸。
+    pub bounds: FenceBounds,
+    pub rolled_up: bool,
+    pub items: Vec<FenceItem>,
+    pub accent_override: Option<ColorRgba>,
+    pub settings: SettingsSection,
+}
+#[derive(Debug)]
+pub enum FenceEvent {
+    Geometry {
+        id: usize,
+        bounds: FenceBounds,
+        rolled_up: bool,
+    },
+    Dropped(usize, Vec<PathBuf>),
+    Remove(usize, PathBuf),
+    EnterDirectory(usize, PathBuf),
+    GoUp(usize),
+    Refresh(usize),
+    Delete(usize),
+    ThemeChanged(usize),
+    Opened(usize, PathBuf),
+}
+struct Animation {
+    start: Instant,
+    from: i32,
+    to: i32,
+}
+struct State {
+    spec: FenceSpec,
+    expanded_height: i32,
+    dpi: u32,
+    palette: FluentPalette,
+    layout: FenceLayout,
+    scroll_y: i32,
+    scroll_goal: i32,
+    hovered_tile: Option<usize>,
+    selected_tiles: Vec<usize>,
+    drop_active: bool,
+    drag: Option<POINT>,
+    resizing: bool,
+    animation: Option<Animation>,
+}
+impl State {
+    fn px(&self, v: i32) -> i32 {
+        (v * self.dpi as i32 + 48) / 96
+    }
+    fn layout(&mut self) {
+        let b = self.spec.bounds;
+        let folded = self.spec.rolled_up && self.animation.is_none();
+        self.layout = compute_fence_layout(
+            b.width,
+            b.height,
+            self.dpi,
+            Density::from_str_lossy(&self.spec.settings.density),
+            self.spec.items.len(),
+            self.scroll_y,
+            folded,
+        );
+        if !folded && self.animation.is_none() {
+            self.scroll_y = self.layout.scroll_y;
+            self.scroll_goal = self.scroll_goal.clamp(0, self.layout.max_scroll);
+        }
+    }
+    fn apply_theme(&mut self) {
+        let settings = &self.spec.settings;
+        self.palette = theme::resolve_palette(settings.theme_mode, settings.fence_opacity);
+    }
+}
+struct Runtime {
+    hwnd: HWND,
+    state: RefCell<State>,
+    surface: RefCell<FenceSurface>,
+    emit: Rc<dyn Fn(FenceEvent)>,
+    siblings: Rc<dyn Fn(usize) -> Vec<FenceBounds>>,
+    registered: Cell<bool>,
+    alive: Cell<bool>,
+    _ole: Apartment,
+}
+thread_local! {
+    // 窗口过程临时升级弱引用，允许菜单或事件回调中同步销毁窗口。
+    static WINDOWS:RefCell<HashMap<isize,Weak<Runtime>>>=RefCell::new(HashMap::new());
+}
+const TIMER: usize = 1;
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: 与本线程成功的 OleInitialize 配对。
+        unsafe { OleUninitialize() }
+    }
+}
+pub struct FenceWindow {
+    inner: Rc<Runtime>,
+}
+impl Drop for FenceWindow {
+    fn drop(&mut self) {
+        if self.inner.alive.get() {
+            // SAFETY: Rc 保证在创建窗口的线程销毁。
+            unsafe {
+                let _ = DestroyWindow(self.hwnd());
+            }
+        }
+    }
+}
+impl FenceWindow {
+    pub fn create(
+        shared: Rc<D2dShared>,
+        mut spec: FenceSpec,
+        emit: Rc<dyn Fn(FenceEvent)>,
+        siblings: Rc<dyn Fn(usize) -> Vec<FenceBounds>>,
+    ) -> Result<Self> {
+        static CLASS: OnceLock<Result<()>> = OnceLock::new();
+        let name = w!("LiteFences.NativeFence");
+        // SAFETY: STA 由本窗口的守卫平衡，模块与窗口过程在进程内常驻。
+        unsafe {
+            OleInitialize(None)?;
+        }
+        let ole = Apartment;
+        // SAFETY: 空模块名取得当前进程实例。
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+        CLASS
+            .get_or_init(|| {
+                // SAFETY: 类名为静态字符串，使用系统共享光标。
+                unsafe {
+                    let class = WNDCLASSW {
+                        style: CS_DBLCLKS,
+                        lpfnWndProc: Some(window_proc),
+                        hInstance: instance,
+                        hCursor: LoadCursorW(None, IDC_ARROW)?,
+                        lpszClassName: name,
+                        ..Default::default()
+                    };
+                    if RegisterClassW(&class) == 0 {
+                        return Err(windows::core::Error::from_thread());
+                    }
+                }
+                Ok(())
+            })
+            .clone()?;
+        let b = spec.bounds;
+        // SAFETY: 创建阶段不传递状态指针，默认过程处理早期消息。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                desktop_host::FENCE_EX_STYLE | WS_EX_NOREDIRECTIONBITMAP,
+                name,
+                name,
+                WS_POPUP | WS_CLIPSIBLINGS,
+                b.x,
+                b.y,
+                b.width,
+                b.height,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?
+        };
+        desktop_host::pin_to_desktop_bottom(hwnd);
+        // SAFETY: hwnd 刚创建且仍隐藏。
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let expanded_height = b.height.max((72 * dpi / 96) as i32);
+        spec.bounds.height = if spec.rolled_up {
+            ((36 * dpi + 48) / 96) as i32
+        } else {
+            expanded_height
+        };
+        spec.bounds.width = b.width.max((144 * dpi / 96) as i32);
+        let b = spec.bounds;
+        let surface = match position(hwnd, b)
+            .and_then(|_| FenceSurface::new(shared, hwnd, b.width as u32, b.height as u32))
+        {
+            Ok(surface) => surface,
+            Err(e) => {
+                // SAFETY: 初始化失败，尚未交给 FenceWindow 管理。
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(e);
+            }
+        };
+        let mut state = State {
+            palette: theme::resolve_palette(spec.settings.theme_mode, spec.settings.fence_opacity),
+            spec,
+            expanded_height,
+            dpi,
+            layout: Default::default(),
+            scroll_y: 0,
+            scroll_goal: 0,
+            hovered_tile: None,
+            selected_tiles: vec![],
+            drop_active: false,
+            drag: None,
+            resizing: false,
+            animation: None,
+        };
+        state.layout();
+        let id = state.spec.id;
+        let window = Self {
+            inner: Rc::new(Runtime {
+                hwnd,
+                state: RefCell::new(state),
+                surface: RefCell::new(surface),
+                emit,
+                siblings,
+                registered: Cell::new(false),
+                alive: Cell::new(true),
+                _ole: ole,
+            }),
+        };
+        let rt = &window.inner;
+        let hover = Rc::downgrade(rt);
+        let drop = hover.clone();
+        WINDOWS.with_borrow_mut(|map| map.insert(hwnd.0 as isize, hover.clone()));
+        rt.material();
+        drop_target::register_drop_target(
+            hwnd,
+            Box::new(move |active| {
+                if let Some(rt) = hover.upgrade()
+                    && let Ok(mut s) = rt.state.try_borrow_mut()
+                    && s.drop_active != active
+                {
+                    s.drop_active = active;
+                    rt.invalidate();
+                }
+            }),
+            Box::new(move |paths| {
+                if let Some(rt) = drop.upgrade()
+                    && rt.alive.get()
+                {
+                    (rt.emit)(FenceEvent::Dropped(id, paths));
+                }
+            }),
+        )?;
+        rt.registered.set(true);
+        window.show(true);
+        Ok(window)
+    }
+    pub fn hwnd(&self) -> HWND {
+        self.inner.hwnd
+    }
+    pub fn bounds(&self) -> FenceBounds {
+        self.inner.state.borrow().spec.bounds
+    }
+    pub fn show(&self, visible: bool) {
+        if self.inner.alive.get() {
+            // SAFETY: 只显示或隐藏本窗口，不激活。
+            unsafe {
+                let _ = ShowWindow(
+                    self.hwnd(),
+                    if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+                );
+            }
+            if visible {
+                desktop_host::pin_to_desktop_bottom(self.hwnd());
+                self.inner.invalidate();
+            }
+        }
+    }
+    pub fn set_items(&self, title: String, items: Vec<FenceItem>, can_go_up: bool) {
+        let mut s = self.inner.state.borrow_mut();
+        s.spec.title = title;
+        s.spec.items = items;
+        s.spec.can_go_up = can_go_up;
+        s.selected_tiles.clear();
+        s.hovered_tile = None;
+        s.scroll_y = 0;
+        s.scroll_goal = 0;
+        s.layout();
+        drop(s);
+        if let Ok(mut surface) = self.inner.surface.try_borrow_mut() {
+            surface.clear_icons();
+        }
+        self.inner.invalidate();
+    }
+    pub fn set_settings(&self, settings: SettingsSection) {
+        let mut s = self.inner.state.borrow_mut();
+        s.spec.settings = settings;
+        s.apply_theme();
+        s.layout();
+        drop(s);
+        self.inner.material();
+        self.inner.invalidate();
+    }
+}
+fn position(hwnd: HWND, b: FenceBounds) -> Result<()> {
+    // SAFETY: 只改变所属窗口的几何位置。
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            b.x,
+            b.y,
+            b.width,
+            b.height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    }
+}
+impl Runtime {
+    fn invalidate(&self) {
+        // SAFETY: 整帧透明重绘，无需擦除背景。
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+    fn material(&self) {
+        let (style, dark) = {
+            let s = self.state.borrow();
+            (s.spec.settings.backdrop, s.palette.is_dark)
+        };
+        dwm::apply_window_material(self.hwnd, style, dark, None);
+        theme::enable_native_dark_menus(dark);
+    }
+    fn paint(&self) -> Result<()> {
+        let Ok(mut surface) = self.surface.try_borrow_mut() else {
+            return Ok(());
+        };
+        // Shell 扩展可能重入消息循环，先复制缺少图标的可见路径，查询期间释放状态借用。
+        let missing: Vec<_> = {
+            let s = self.state.borrow();
+            s.layout
+                .tiles
+                .iter()
+                .zip(&s.spec.items)
+                .filter(|(r, item)| {
+                    r.intersects(s.layout.viewport) && !surface.has_icon(&item.path)
+                })
+                .map(|(_, item)| item.path.clone())
+                .collect()
+        };
+        let mut loaded: HashMap<_, _> = missing
+            .into_iter()
+            .filter_map(|path| shell::extract_icon_pixels(&path).map(|icon| (path, icon)))
+            .collect();
+        if !self.alive.get() {
+            return Ok(());
+        }
+        let s = self.state.borrow();
+        let b = s.spec.bounds;
+        surface.resize(b.width as u32, b.height as u32)?;
+        let items: Vec<_> = s
+            .spec
+            .items
+            .iter()
+            .map(|i| FenceRenderItem {
+                path: &i.path,
+                label: &i.label,
+                is_dir: i.is_dir,
+                is_offline: i.is_offline,
+            })
+            .collect();
+        let state = FenceRenderState {
+            title: &s.spec.title,
+            accent_override: s.spec.accent_override,
+            items: &items,
+            hovered_tile: s.hovered_tile,
+            selected_tiles: &s.selected_tiles,
+            rolled_up: s.spec.rolled_up && s.animation.is_none(),
+            drop_active: s.drop_active,
+            is_portal: s.spec.is_portal,
+            can_go_up: s.spec.can_go_up,
+            dpi: s.dpi,
+        };
+        surface.render(&state, &s.layout, &s.palette, &mut |path| {
+            loaded.remove(path)
+        })
+    }
+    fn persist(&self) {
+        let s = self.state.borrow();
+        let event = FenceEvent::Geometry {
+            id: s.spec.id,
+            bounds: FenceBounds {
+                height: s.expanded_height,
+                ..s.spec.bounds
+            },
+            rolled_up: s.spec.rolled_up,
+        };
+        drop(s);
+        (self.emit)(event);
+    }
+    fn timer(&self) {
+        // SAFETY: 使用本窗口的 WM_TIMER，不传回调指针。
+        if unsafe { SetTimer(Some(self.hwnd), TIMER, 15, None) } == 0 {
+            self.tick(true);
+        }
+    }
+    fn toggle(&self) {
+        let mut s = self.state.borrow_mut();
+        s.spec.rolled_up = !s.spec.rolled_up;
+        s.animation = Some(Animation {
+            start: Instant::now(),
+            from: s.spec.bounds.height,
+            to: if s.spec.rolled_up {
+                s.px(36)
+            } else {
+                s.expanded_height
+            },
+        });
+        s.scroll_goal = s.scroll_y;
+        drop(s);
+        self.timer();
+    }
+    fn tick(&self, finish: bool) {
+        let mut s = self.state.borrow_mut();
+        let mut done = false;
+        let mut next = None;
+        if let Some(a) = &s.animation {
+            let t = if finish {
+                1.
+            } else {
+                (a.start.elapsed().as_secs_f32() / 0.16).min(1.)
+            };
+            let height = a.to + ((a.from - a.to) as f32 * (1. - t).powi(3)).round() as i32;
+            next = Some(FenceBounds {
+                height,
+                ..s.spec.bounds
+            });
+            if t >= 1. {
+                s.animation = None;
+                done = true;
+            }
+        } else {
+            let delta = s.scroll_goal - s.scroll_y;
+            s.scroll_y += if finish {
+                delta
+            } else {
+                delta.signum() * ((delta.abs() + 2) / 3)
+            };
+        }
+        s.layout();
+        let stop = s.animation.is_none() && s.scroll_y == s.scroll_goal;
+        drop(s);
+        if stop {
+            // SAFETY: 仅取消本窗口的动画计时器。
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER);
+            }
+        }
+        if let Some(b) = next {
+            let _ = position(self.hwnd, b);
+        }
+        self.invalidate();
+        if done {
+            self.persist();
+        }
+    }
+    fn mouse_move(&self, x: i32, y: i32) {
+        // SAFETY: 跟踪结构只在本次调用期间使用。
+        unsafe {
+            let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                ..Default::default()
+            });
+        }
+        let mut s = self.state.borrow_mut();
+        let Some(offset) = s.drag else {
+            let tile = match s.layout.hit_test(x, y) {
+                HitTarget::Tile(i) => Some(i),
+                _ => None,
+            };
+            if tile != s.hovered_tile {
+                s.hovered_tile = tile;
+                self.invalidate();
+            }
+            return;
+        };
+        let mut b = s.spec.bounds;
+        let id = s.spec.id;
+        let threshold = s
+            .spec
+            .settings
+            .snap_to_edges
+            .then(|| s.px(s.spec.settings.snap_distance));
+        drop(s);
+        let mut cursor = POINT::default();
+        // SAFETY: 拖动时使用屏幕坐标，避免吸附造成累计偏移。
+        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+            return;
+        }
+        b.x = cursor.x - offset.x;
+        b.y = cursor.y - offset.y;
+        let area = desktop_host::enumerate_monitor_work_areas()
+            .into_iter()
+            .map(|(a, _)| a)
+            .min_by_key(|a| {
+                let dx = cursor.x - cursor.x.clamp(a.x, a.right());
+                let dy = cursor.y - cursor.y.clamp(a.y, a.bottom());
+                i64::from(dx).pow(2) + i64::from(dy).pow(2)
+            })
+            .unwrap_or_else(|| desktop_host::primary_work_area().0);
+        if let Some(distance) = threshold {
+            b = snap_bounds(b, &(self.siblings)(id), area, distance);
+        }
+        if self.alive.get() {
+            let _ = position(self.hwnd, clamp_bounds(b, area, 1, 1));
+        }
+    }
+    fn click(&self, x: i32, y: i32, double: bool) {
+        let mut s = self.state.borrow_mut();
+        let id = s.spec.id;
+        match s.layout.hit_test(x, y) {
+            HitTarget::Header
+                if s.spec.is_portal
+                    && s.spec.can_go_up
+                    && x < s.px(if s.spec.accent_override.is_some() {
+                        46
+                    } else {
+                        36
+                    }) =>
+            {
+                drop(s);
+                if !double {
+                    (self.emit)(FenceEvent::GoUp(id));
+                }
+            }
+            HitTarget::Header if double => {
+                drop(s);
+                self.toggle();
+            }
+            HitTarget::FoldButton if !double => {
+                drop(s);
+                self.toggle();
+            }
+            HitTarget::Header => {
+                s.drag = Some(POINT { x, y });
+                drop(s);
+                // SAFETY: 抬起或失去捕获时结束拖动。
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+            }
+            HitTarget::Tile(i) if double => {
+                let item = s.spec.items[i].clone();
+                let portal = s.spec.is_portal;
+                drop(s);
+                self.open(id, item, portal);
+            }
+            HitTarget::Tile(i) => {
+                // SAFETY: 查询当前输入队列中的 Ctrl 状态。
+                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
+                    s.selected_tiles.clear();
+                }
+                if let Some(k) = s.selected_tiles.iter().position(|&v| v == i) {
+                    s.selected_tiles.remove(k);
+                } else {
+                    s.selected_tiles.push(i);
+                }
+                self.invalidate();
+            }
+            HitTarget::ContentEmpty => {
+                s.selected_tiles.clear();
+                self.invalidate();
+            }
+            _ => {}
+        }
+    }
+    fn open(&self, id: usize, item: FenceItem, portal: bool) {
+        if portal && item.is_dir {
+            (self.emit)(FenceEvent::EnterDirectory(id, item.path));
+        } else if shell::open_item(&item.path) {
+            (self.emit)(FenceEvent::Opened(id, item.path));
+        }
+    }
+    fn menu(&self, x: i32, y: i32) {
+        let s = self.state.borrow();
+        let id = s.spec.id;
+        let portal = s.spec.is_portal;
+        let item = match s.layout.hit_test(x, y) {
+            HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
+            _ => None,
+        };
+        let fold = if s.spec.rolled_up { "展开" } else { "折叠" };
+        let dark = s.palette.is_dark;
+        drop(s);
+        theme::enable_native_dark_menus(dark);
+        let labels: &[&str] = if item.is_some() {
+            &[
+                "打开",
+                "以管理员身份运行",
+                "打开文件所在位置",
+                "复制路径",
+                "属性",
+                "从分组移除",
+            ]
+        } else {
+            &[fold, "刷新", "删除分组"]
+        };
+        let mut point = POINT { x, y };
+        // SAFETY: 弹出菜单独立拥有，模态循环期间不持有状态借用。
+        let cmd = unsafe {
+            if !ClientToScreen(self.hwnd, &mut point).as_bool() {
+                return;
+            }
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, label) in labels.iter().enumerate() {
+                let wide = to_wide(label);
+                let _ = AppendMenuW(menu, MF_STRING, i + 1, windows::core::PCWSTR(wide.as_ptr()));
+            }
+            let result = TrackPopupMenuEx(
+                menu,
+                (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY).0,
+                point.x,
+                point.y,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            result.0
+        };
+        if !self.alive.get() {
+            return;
+        }
+        if let Some(item) = item {
+            match cmd {
+                1 => self.open(id, item, portal),
+                2 => {
+                    shell::run_as_admin(&item.path);
+                }
+                3 => {
+                    shell::reveal_in_explorer(&item.path);
+                }
+                4 => {
+                    shell::copy_paths_to_clipboard(&[item.path]);
+                }
+                5 => {
+                    shell::show_properties(&item.path);
+                }
+                6 => (self.emit)(FenceEvent::Remove(id, item.path)),
+                _ => {}
+            }
+        } else {
+            match cmd {
+                1 => self.toggle(),
+                2 => (self.emit)(FenceEvent::Refresh(id)),
+                3 => (self.emit)(FenceEvent::Delete(id)),
+                _ => {}
+            }
+        }
+    }
+    fn hit(&self, mut pt: POINT) -> LRESULT {
+        // SAFETY: WM_NCHITTEST 提供屏幕坐标。
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        let s = self.state.borrow();
+        let b = s.spec.bounds;
+        let edge = hit_test_resize_edge(pt.x, pt.y, b.width, b.height, s.px(6));
+        let ht = match edge {
+            _ if s.animation.is_some() => HTCLIENT,
+            ResizeEdge::Left => HTLEFT,
+            ResizeEdge::Right => HTRIGHT,
+            _ if s.spec.rolled_up => HTCLIENT,
+            ResizeEdge::Top => HTTOP,
+            ResizeEdge::Bottom => HTBOTTOM,
+            ResizeEdge::TopLeft => HTTOPLEFT,
+            ResizeEdge::TopRight => HTTOPRIGHT,
+            ResizeEdge::BottomLeft => HTBOTTOMLEFT,
+            ResizeEdge::BottomRight => HTBOTTOMRIGHT,
+            ResizeEdge::None => HTCLIENT,
+        };
+        LRESULT(ht as isize)
+    }
+}
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let default = || {
+        // SAFETY: 原样转交当前消息。
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    };
+    let Some(rt) = WINDOWS.with_borrow(|map| map.get(&(hwnd.0 as isize)).and_then(Weak::upgrade))
+    else {
+        return default();
+    };
+    let x = l.0 as i16 as i32;
+    let y = (l.0 >> 16) as i16 as i32;
+    match msg {
+        WM_DESTROY => {
+            rt.alive.set(false);
+            if rt.registered.replace(false) {
+                let _ = drop_target::revoke_drop_target(hwnd);
+            }
+        }
+        WM_NCDESTROY => {
+            WINDOWS.with_borrow_mut(|map| map.remove(&(hwnd.0 as isize)));
+            return default();
+        }
+        WM_WINDOWPOSCHANGING => {
+            let s = rt.state.borrow();
+            if !s.resizing && s.drag.is_none() {
+                // SAFETY: 当前消息携带可写 WINDOWPOS。
+                unsafe {
+                    desktop_host::keep_at_bottom_in_windowposchanging(l);
+                }
+            }
+            drop(s);
+            return default();
+        }
+        WM_NCHITTEST => return rt.hit(POINT { x, y }),
+        WM_GETMINMAXINFO => {
+            let s = rt.state.borrow();
+            // SAFETY: 此消息的 lParam 指向系统提供的尺寸约束。
+            unsafe {
+                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+                    x: s.px(144),
+                    y: s.px(if s.spec.rolled_up { 36 } else { 72 }),
+                };
+            }
+        }
+        WM_ENTERSIZEMOVE => rt.state.borrow_mut().resizing = true,
+        WM_EXITSIZEMOVE => {
+            rt.state.borrow_mut().resizing = false;
+            desktop_host::pin_to_desktop_bottom(hwnd);
+            rt.persist();
+        }
+        WM_MOVE => {
+            let mut s = rt.state.borrow_mut();
+            s.spec.bounds.x = x;
+            s.spec.bounds.y = y;
+        }
+        WM_DPICHANGED => {
+            // SAFETY: 在消息返回前复制建议矩形。
+            let rect = unsafe { *(l.0 as *const RECT) };
+            let mut s = rt.state.borrow_mut();
+            let dpi = (w.0 as u16 as u32).max(1);
+            s.expanded_height =
+                (s.expanded_height as f64 * dpi as f64 / s.dpi as f64).round() as i32;
+            s.dpi = dpi;
+            s.animation = None;
+            s.layout();
+            let height = if s.spec.rolled_up {
+                s.px(36)
+            } else {
+                rect.bottom - rect.top
+            };
+            drop(s);
+            let _ = position(
+                hwnd,
+                FenceBounds {
+                    x: rect.left,
+                    y: rect.top,
+                    width: rect.right - rect.left,
+                    height,
+                },
+            );
+            rt.invalidate();
+        }
+        // 合并密集的尺寸变更，在下一次 WM_PAINT 统一调整交换链并提交。
+        WM_SIZE if w.0 != SIZE_MINIMIZED as usize => {
+            let mut s = rt.state.borrow_mut();
+            s.spec.bounds.width = x as u16 as i32;
+            s.spec.bounds.height = y as u16 as i32;
+            if !s.spec.rolled_up && s.animation.is_none() {
+                s.expanded_height = s.spec.bounds.height;
+            }
+            s.layout();
+            drop(s);
+            rt.invalidate();
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: 配对验证更新区域，实际绘制由合成表面完成。
+            unsafe {
+                let _ = BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+            }
+            if let Err(err) = rt.paint() {
+                eprintln!("分组绘制失败：{err}");
+            }
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_MOUSEMOVE => rt.mouse_move(x, y),
+        WM_MOUSELEAVE => {
+            rt.state.borrow_mut().hovered_tile = None;
+            rt.invalidate();
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => rt.click(x, y, msg == WM_LBUTTONDBLCLK),
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let dragging = rt.state.borrow_mut().drag.take().is_some();
+            if dragging {
+                if msg == WM_LBUTTONUP {
+                    // SAFETY: 只释放本次标题拖动持有的捕获。
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                desktop_host::pin_to_desktop_bottom(hwnd);
+                rt.persist();
+            }
+        }
+        WM_RBUTTONUP => rt.menu(x, y),
+        WM_MOUSEWHEEL => {
+            let mut s = rt.state.borrow_mut();
+            if s.layout.max_scroll > 0 && s.animation.is_none() {
+                let delta = (w.0 >> 16) as i16 as i32;
+                s.scroll_goal =
+                    (s.scroll_goal - delta * s.px(72) / 120).clamp(0, s.layout.max_scroll);
+                s.hovered_tile = None;
+                drop(s);
+                rt.timer();
+            }
+        }
+        WM_TIMER if w.0 == TIMER => rt.tick(false),
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => {
+            let mut s = rt.state.borrow_mut();
+            s.apply_theme();
+            let id = s.spec.id;
+            drop(s);
+            rt.material();
+            rt.invalidate();
+            (rt.emit)(FenceEvent::ThemeChanged(id));
+        }
+        _ => return default(),
+    }
+    LRESULT(0)
+}

@@ -1,5 +1,8 @@
+pub mod d2d;
 pub mod desktop_host;
+pub mod drop_target;
 pub mod dwm;
+pub mod fence_window;
 pub mod shell;
 pub mod theme;
 

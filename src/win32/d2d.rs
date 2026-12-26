@@ -1,0 +1,446 @@
+use super::{
+    shell::IconPixels,
+    theme::{ColorRgba, FluentPalette},
+};
+use crate::model::layout::{FenceLayout, RectI};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            Direct3D::*,
+            Direct3D11::*,
+            DirectComposition::*,
+            DirectWrite::*,
+            Dxgi::{Common::*, *},
+        },
+    },
+    core::{Interface, Result, w},
+};
+
+pub struct D2dShared {
+    d3d: ID3D11Device,
+    dxgi: IDXGIDevice,
+    _factory: ID2D1Factory1,
+    device: ID2D1Device,
+    write: IDWriteFactory,
+    composition: IDCompositionDevice,
+}
+impl D2dShared {
+    pub fn new() -> Result<Self> {
+        // SAFETY: 在 UI 线程建立同一硬件设备上的 BGRA 资源链。
+        unsafe {
+            let mut device = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+            let d3d = device.ok_or(E_FAIL)?;
+            let dxgi: IDXGIDevice = d3d.cast()?;
+            let factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            Ok(Self {
+                device: factory.CreateDevice(&dxgi)?,
+                composition: DCompositionCreateDevice(&dxgi)?,
+                write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                dxgi,
+                _factory: factory,
+                d3d,
+            })
+        }
+    }
+}
+pub struct FenceRenderItem<'a> {
+    pub path: &'a Path,
+    pub label: &'a str,
+    pub is_dir: bool,
+    pub is_offline: bool,
+}
+pub struct FenceRenderState<'a> {
+    pub title: &'a str,
+    pub accent_override: Option<ColorRgba>,
+    pub items: &'a [FenceRenderItem<'a>],
+    pub hovered_tile: Option<usize>,
+    pub selected_tiles: &'a [usize],
+    pub rolled_up: bool,
+    pub drop_active: bool,
+    pub is_portal: bool,
+    pub can_go_up: bool,
+    pub dpi: u32,
+}
+pub struct FenceSurface {
+    shared: Rc<D2dShared>,
+    chain: IDXGISwapChain1,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+    dc: ID2D1DeviceContext,
+    fonts: HashMap<(u32, bool, bool), IDWriteTextFormat>,
+    icons: HashMap<PathBuf, ID2D1Bitmap>,
+    size: (u32, u32),
+}
+fn properties() -> D2D1_BITMAP_PROPERTIES1 {
+    D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.,
+        dpiY: 96.,
+        ..Default::default()
+    }
+}
+impl FenceSurface {
+    pub fn new(shared: Rc<D2dShared>, hwnd: HWND, width: u32, height: u32) -> Result<Self> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width.max(1),
+            Height: height.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        // SAFETY: 同一 DXGI 设备创建交换链与合成树，窗口持有整个表面。
+        let mut surface = unsafe {
+            let factory: IDXGIFactory2 = shared.dxgi.GetAdapter()?.GetParent()?;
+            let chain = factory.CreateSwapChainForComposition(&shared.d3d, &desc, None)?;
+            let target = shared.composition.CreateTargetForHwnd(hwnd, true)?;
+            let visual = shared.composition.CreateVisual()?;
+            visual.SetContent(&chain)?;
+            target.SetRoot(&visual)?;
+            shared.composition.Commit()?;
+            let dc = shared
+                .device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            dc.SetDpi(96., 96.);
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Self {
+                shared,
+                chain,
+                _target: target,
+                _visual: visual,
+                dc,
+                icons: HashMap::new(),
+                fonts: HashMap::new(),
+                size: (0, 0),
+            }
+        };
+        surface.bind(desc.Width, desc.Height)?;
+        Ok(surface)
+    }
+    fn bind(&mut self, w: u32, h: u32) -> Result<()> {
+        let mut props = properties();
+        props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        // SAFETY: 位图仅由上下文持有，调整大小前可完整解绑。
+        unsafe {
+            let buffer: IDXGISurface = self.chain.GetBuffer(0)?;
+            let bitmap = self.dc.CreateBitmapFromDxgiSurface(&buffer, Some(&props))?;
+            self.dc.SetTarget(&bitmap);
+        }
+        self.size = (w, h);
+        Ok(())
+    }
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        if width == 0 || height == 0 || self.size == (width, height) {
+            return Ok(());
+        }
+        self.size = (0, 0);
+        // SAFETY: 已结束上一帧，解除最后一个后缓冲引用。
+        unsafe {
+            self.dc.SetTarget(None);
+            self.chain.ResizeBuffers(
+                2,
+                width,
+                height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
+        }
+        self.bind(width, height)
+    }
+    pub fn clear_icons(&mut self) {
+        self.icons.clear();
+    }
+    pub(super) fn has_icon(&self, path: &Path) -> bool {
+        self.icons.contains_key(path)
+    }
+    fn font(&mut self, size: f32, title: bool, label: bool) -> Result<IDWriteTextFormat> {
+        let key = (size.to_bits(), title, label);
+        if let Some(f) = self.fonts.get(&key) {
+            return Ok(f.clone());
+        }
+        // SAFETY: 字体名及区域名为静态宽字符串，格式持有省略号对象。
+        unsafe {
+            let f = self.shared.write.CreateTextFormat(
+                w!("Segoe UI Variable Text"),
+                None,
+                if title {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_NORMAL
+                },
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("zh-CN"),
+            )?;
+            f.SetWordWrapping(if label {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            })?;
+            if label {
+                f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.3, size)?;
+            } else {
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            }
+            let sign = self.shared.write.CreateEllipsisTrimmingSign(&f)?;
+            f.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &sign,
+            )?;
+            self.fonts.insert(key, f.clone());
+            Ok(f)
+        }
+    }
+    pub fn render(
+        &mut self,
+        state: &FenceRenderState<'_>,
+        layout: &FenceLayout,
+        p: &FluentPalette,
+        icon_loader: &mut dyn FnMut(&Path) -> Option<IconPixels>,
+    ) -> Result<()> {
+        let d = state.dpi as f32 / 96.;
+        let title = self.font(13.5 * d, true, false)?;
+        let count = self.font(11.5 * d, false, false)?;
+        let scale = layout.tiles.first().map_or(d, |r| r.height as f32 / 88.);
+        let label = self.font(11.5 * scale, false, true)?;
+        let visible = || {
+            layout
+                .tiles
+                .iter()
+                .zip(state.items)
+                .enumerate()
+                .filter(|(_, (r, _))| !state.rolled_up && r.intersects(layout.viewport))
+        };
+        let dc = &self.dc;
+        for (_, (_, item)) in visible() {
+            if !self.icons.contains_key(item.path)
+                && let Some(icon) = icon_loader(item.path)
+                && (icon.width, icon.height) == (48, 48)
+                && icon.bgra_premultiplied.len() == 48 * 48 * 4
+            {
+                // SAFETY: 已检查 BGRA 长度与行距，创建时同步复制。
+                let bmp = unsafe {
+                    dc.CreateBitmap(
+                        D2D_SIZE_U {
+                            width: 48,
+                            height: 48,
+                        },
+                        Some(icon.bgra_premultiplied.as_ptr().cast()),
+                        192,
+                        &properties(),
+                    )?
+                };
+                self.icons.insert(item.path.into(), bmp.cast()?);
+            }
+        }
+        let accent = state.accent_override.unwrap_or(p.accent);
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let top = layout.header.height as f32;
+        let fold = layout.fold_button.x as f32;
+        // SAFETY: 所有资源均属于当前设备，帧内无提前返回，裁剪成对使用。
+        unsafe {
+            let brush = dc.CreateSolidColorBrush(&color(p.text_primary), None)?;
+            let ink = |c| {
+                brush.SetColor(&color(c));
+                &brush
+            };
+            let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
+                dc.DrawText(
+                    &s.encode_utf16().collect::<Vec<_>>(),
+                    font,
+                    &r,
+                    ink(c),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            };
+            dc.BeginDraw();
+            dc.Clear(Some(&D2D1_COLOR_F::default()));
+            dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
+            dc.FillRectangle(&bounds(layout.header), ink(p.header_tint));
+            if !state.rolled_up {
+                dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
+            }
+            let mut x = 12. * d;
+            if state.accent_override.is_some() {
+                dc.FillRoundedRectangle(
+                    &round(
+                        rect(x, top / 2. - 7. * d, x + 3. * d, top / 2. + 7. * d),
+                        1.5 * d,
+                    ),
+                    ink(accent),
+                );
+                x += 10. * d;
+            }
+            if state.is_portal && state.can_go_up {
+                text("↑", &title, rect(x, 0., x + 20. * d, top), p.text_primary);
+                x += 24. * d;
+            }
+            let split = fold - 38. * d;
+            if split > x {
+                text(state.title, &title, rect(x, 0., split, top), p.text_primary);
+            }
+            if split >= x {
+                text(
+                    &state.items.len().to_string(),
+                    &count,
+                    rect(split + 4. * d, 0., fold, top),
+                    p.text_secondary,
+                );
+            }
+            let point = |x, y| {
+                let mut v = D2D1_ELLIPSE::default().point;
+                v.X = x;
+                v.Y = y;
+                v
+            };
+            let cx = (fold + w) / 2.;
+            let dy = if state.rolled_up { 2. * d } else { -2. * d };
+            for dx in [-4.5, 4.5] {
+                dc.DrawLine(
+                    point(cx + dx * d, top / 2. - dy),
+                    point(cx, top / 2. + dy),
+                    ink(p.fold_chevron),
+                    1.5 * d,
+                    None,
+                );
+            }
+            if !state.rolled_up {
+                dc.PushAxisAlignedClip(&bounds(layout.viewport), D2D1_ANTIALIAS_MODE_ALIASED);
+                for (i, (tile, item)) in visible() {
+                    let r = bounds(*tile);
+                    let selected = state.selected_tiles.contains(&i);
+                    if selected || state.hovered_tile == Some(i) {
+                        let pill = round(r, 6. * d);
+                        dc.FillRoundedRectangle(
+                            &pill,
+                            ink(if selected {
+                                p.tile_selected
+                            } else {
+                                p.tile_hover
+                            }),
+                        );
+                        if selected {
+                            dc.DrawRoundedRectangle(&pill, ink(accent.with_alpha(0.55)), d, None);
+                        }
+                    }
+                    let cx = (r.left + r.right) / 2.;
+                    let icon = rect(
+                        cx - 24. * scale,
+                        r.top + 4. * scale,
+                        cx + 24. * scale,
+                        r.top + 52. * scale,
+                    );
+                    if let Some(bmp) = self.icons.get(item.path) {
+                        dc.DrawBitmap(
+                            bmp,
+                            Some(&icon),
+                            if item.is_offline { 0.45 } else { 1. },
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                    } else {
+                        dc.FillRoundedRectangle(
+                            &round(icon, 8. * d),
+                            ink(if item.is_dir {
+                                accent.with_alpha(0.3)
+                            } else {
+                                p.border
+                            }),
+                        );
+                    }
+                    text(
+                        item.label,
+                        &label,
+                        rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale),
+                        if item.is_offline {
+                            p.text_secondary
+                        } else {
+                            p.text_primary
+                        },
+                    );
+                }
+                dc.PopAxisAlignedClip();
+                if layout.max_scroll > 0
+                    && let Some(track) = layout.scrollbar
+                {
+                    let len = track.height as f32;
+                    let thumb = (len * len / (len + layout.max_scroll as f32))
+                        .max(18. * d)
+                        .min(len);
+                    let y = top + (len - thumb) * layout.scroll_y as f32 / layout.max_scroll as f32;
+                    dc.FillRoundedRectangle(
+                        &round(rect(w - 7. * d, y, w - 4. * d, y + thumb), 1.5 * d),
+                        ink(p.scrollbar),
+                    );
+                }
+            }
+            if state.drop_active {
+                dc.DrawRoundedRectangle(
+                    &round(rect(d, d, w - d, h - d), 8. * d),
+                    ink(state.accent_override.unwrap_or(p.drop_highlight)),
+                    2. * d,
+                    None,
+                );
+            }
+            dc.EndDraw(None, None)?;
+            self.chain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+}
+fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+fn bounds(r: RectI) -> D2D_RECT_F {
+    rect(r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32)
+}
+fn round(rect: D2D_RECT_F, r: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: r,
+        radiusY: r,
+    }
+}
+fn color(ColorRgba { r, g, b, a }: ColorRgba) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
