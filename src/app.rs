@@ -37,11 +37,13 @@ pub fn config_dir() -> PathBuf {
 pub fn log(message: &str) {
     let dir = config_dir();
     let _ = fs::create_dir_all(&dir);
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(dir.join("launcher.log"))
+    let path = dir.join("launcher.log");
+    if path.metadata().is_ok_and(|m| m.len() > 512 * 1024)
+        && fs::rename(&path, dir.join("launcher.log.old")).is_err()
     {
+        return;
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(path) {
         let _ = writeln!(f, "{message}");
     }
 }
@@ -57,6 +59,7 @@ enum Action {
     Search,
     Result(PathBuf, bool),
     DesktopChanged,
+    DisplayChanged,
     Fence(usize, FenceEvent),
     History(bool),
     Toggle,
@@ -87,6 +90,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
             });
         }
         WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::Search),
+        WM_DISPLAYCHANGE => queue(Action::DisplayChanged),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::Toggle),
         hooks::WM_APP_QUICK_HIDE => queue(Action::Toggle),
@@ -173,7 +177,10 @@ struct App {
     generation: usize,
     dirs: Vec<PathBuf>,
     desktop: HashSet<String>,
-    undo: UndoStack<Config>,
+    mouse_hook: Option<hooks::MouseHook>,
+    // 同一次导入内的普通编辑保留实时设置与使用次数，跨导入撤销则恢复完整快照。
+    revision: u64,
+    undo: UndoStack<(Config, u64)>,
 }
 fn path_key(p: &Path) -> String {
     groups::key(&p.to_string_lossy())
@@ -342,6 +349,20 @@ impl App {
     fn refresh_desktop(&mut self) -> io::Result<()> {
         let (area, dpi) = host::primary_work_area();
         let fallback = groups::prepare(&mut self.config, area, dpi);
+        // 仅在创建窗口前校正位置，避免桌面文件变动打断拖放。
+        if self.windows.borrow().is_empty() {
+            let monitors = host::enumerate_monitor_work_areas();
+            let areas: Vec<_> = monitors.iter().map(|&(area, _)| area).collect();
+            let c = &mut self.config;
+            for b in c
+                .groups
+                .iter_mut()
+                .filter_map(|g| g.bounds.as_mut())
+                .chain(c.portals.iter_mut().filter_map(|p| p.bounds.as_mut()))
+            {
+                *b = FenceWindow::fit_bounds(*b, &areas, &monitors);
+            }
+        }
         let items = self.items(fallback);
         for (i, items) in items.into_iter().enumerate() {
             let g = &self.config.groups[i];
@@ -446,6 +467,11 @@ impl App {
         Ok(())
     }
     fn rebuild(&mut self) -> io::Result<()> {
+        self.recreate()?;
+        self.save();
+        Ok(())
+    }
+    fn recreate(&mut self) -> io::Result<()> {
         self.generation += 1;
         let old = self.windows.take();
         // SAFETY: 记录当前线程的焦点，重建后让连续撤销和重做仍能收到按键。
@@ -464,7 +490,6 @@ impl App {
                 }
             }
         }
-        self.save();
         Ok(())
     }
     fn theme(&self) {
@@ -483,32 +508,94 @@ impl App {
         }
         tray::update(self.hwnd, self.hidden);
     }
-    fn history(&mut self, redo: bool) -> io::Result<()> {
-        let usage = std::mem::take(&mut self.config.usage);
-        let settings = self.config.settings.clone();
-        let changed = if redo {
-            self.undo.redo(&mut self.config)
-        } else {
-            self.undo.undo(&mut self.config)
-        };
-        self.config.usage = usage;
-        self.config.settings = settings;
-        if changed {
-            self.dirs = self
-                .config
-                .portals
-                .iter()
-                .map(|p| PathBuf::from(&p.dir))
-                .collect();
-            self.rebuild()?;
+    fn bind_inputs(&mut self) {
+        let hwnd = self.hwnd;
+        hooks::unregister_hotkey(windows::Win32::Foundation::HWND(hwnd), 1);
+        self.mouse_hook = None;
+        let s = &self.config.settings;
+        if !hooks::register_hotkey(
+            windows::Win32::Foundation::HWND(hwnd),
+            1,
+            s.hotkey_modifiers,
+            s.hotkey_key,
+        ) {
+            log("快捷键注册失败");
         }
+        self.mouse_hook = if s.double_click_hide {
+            let hook = hooks::MouseHook::install(hwnd);
+            if hook.is_none() {
+                log("桌面双击钩子安装失败");
+            }
+            hook
+        } else {
+            None
+        };
+    }
+    fn reset_dirs(&mut self) {
+        self.dirs = self
+            .config
+            .portals
+            .iter()
+            .map(|p| PathBuf::from(&p.dir))
+            .collect();
+    }
+    fn history(&mut self, redo: bool) -> io::Result<()> {
+        let mut state = (self.config.clone(), self.revision);
+        let changed = if redo {
+            self.undo.redo(&mut state)
+        } else {
+            self.undo.undo(&mut state)
+        };
+        if !changed {
+            return Ok(());
+        }
+        let imported = state.1 != self.revision;
+        if !imported {
+            state.0.settings = self.config.settings.clone();
+            state.0.usage = std::mem::take(&mut self.config.usage);
+        }
+        (self.config, self.revision) = state;
+        self.search = None;
+        self.reset_dirs();
+        self.rebuild()?;
+        if imported {
+            self.theme();
+            self.bind_inputs();
+        }
+        Ok(())
+    }
+    fn import(&mut self, path: &Path) -> io::Result<()> {
+        let config = parse_import_bytes(&fs::read(path)?)?;
+        let before = std::mem::replace(&mut self.config, config);
+        let dirs = std::mem::take(&mut self.dirs);
+        self.reset_dirs();
+        // 保留旧窗口直到新窗口和配置都就绪，失败时恢复现场。
+        let old = self.windows.take();
+        let generation = self.generation;
+        self.generation += 1;
+        if let Err(e) = self
+            .refresh()
+            .and_then(|_| save_to_path(&self.path, &self.config))
+        {
+            self.windows.replace(old);
+            self.generation = generation;
+            self.config = before;
+            self.dirs = dirs;
+            return Err(e);
+        }
+        drop(old);
+        self.search = None;
+        self.undo.push((before, self.revision));
+        self.revision += 1;
+        self.theme();
+        self.bind_inputs();
         Ok(())
     }
     fn edit(&mut self, change: impl FnOnce(&mut Config)) -> io::Result<()> {
         let before = self.config.clone();
         change(&mut self.config);
         if before != self.config {
-            self.undo.push(before);
+            self.undo.push((before, self.revision));
             self.refresh()?;
             self.save();
         }
@@ -647,12 +734,12 @@ impl App {
                     p.collapsed = rolled_up;
                 }
                 if before != self.config {
-                    self.undo.push(before);
+                    self.undo.push((before, self.revision));
                     self.save();
                 }
             }
             RemoveItems(id, paths) if id < n => {
-                self.undo.push(self.config.clone());
+                self.undo.push((self.config.clone(), self.revision));
                 for p in paths {
                     groups::remove(
                         &mut self.config,
@@ -664,7 +751,7 @@ impl App {
                 self.refresh()?;
             }
             Dropped(id, paths) if id < n => {
-                self.undo.push(self.config.clone());
+                self.undo.push((self.config.clone(), self.revision));
                 for p in paths {
                     groups::attach(&mut self.config, id, p.to_string_lossy().into_owned());
                 }
@@ -673,7 +760,7 @@ impl App {
             }
             Dropped(..) | RemoveItems(..) => {}
             Delete(id) => {
-                self.undo.push(self.config.clone());
+                self.undo.push((self.config.clone(), self.revision));
                 if id < n {
                     self.config.groups.remove(id);
                 } else {
@@ -750,7 +837,7 @@ impl App {
                     *slot = Some(bounds);
                 }
                 if self.config != before {
-                    self.undo.push(before);
+                    self.undo.push((before, self.revision));
                     self.rebuild()?;
                 }
             }
@@ -759,7 +846,7 @@ impl App {
                     windows::Win32::Foundation::HWND(self.hwnd),
                     "添加文件夹入口",
                 ) {
-                    self.undo.push(self.config.clone());
+                    self.undo.push((self.config.clone(), self.revision));
                     self.config.portals.push(PortalEntry {
                         dir: dir.to_string_lossy().into_owned(),
                         name: file_name(&dir),
@@ -773,7 +860,7 @@ impl App {
                 }
             }
             tray::NEW => {
-                self.undo.push(self.config.clone());
+                self.undo.push((self.config.clone(), self.revision));
                 let name = format!("新分组 {}", self.config.groups.len());
                 self.config.groups.push(groups::new_group(name));
                 self.rebuild()?;
@@ -783,6 +870,28 @@ impl App {
             tray::START => {
                 if !tray::set_autostart(!tray::is_autostart_enabled()) {
                     log("开机启动设置失败");
+                }
+            }
+            tray::IMPORT | tray::EXPORT => {
+                let owner = windows::Win32::Foundation::HWND(self.hwnd);
+                let result = if cmd == tray::IMPORT {
+                    dialog::pick_open_json(owner, "导入配置").map(|p| self.import(&p))
+                } else {
+                    dialog::pick_save_json(owner, "导出配置", "LiteFences.json")
+                        .map(|p| export_to_path(&p, &self.config))
+                };
+                if let Some(Err(e)) = result {
+                    let message = to_wide(format!("配置操作失败：{e}"));
+                    // SAFETY: 同步消息框返回前，窗口和字符串均有效。
+                    unsafe {
+                        MessageBoxW(
+                            self.hwnd,
+                            message.as_ptr(),
+                            to_wide("LiteFences").as_ptr(),
+                            MB_ICONERROR,
+                        );
+                    }
+                    return Err(e);
                 }
             }
             tray::CONFIG => {
@@ -821,6 +930,13 @@ impl App {
                 shell::reveal_in_explorer(&path);
             }
             Action::Result(path, false) => self.launch(path, shell::open_item),
+            Action::DisplayChanged => {
+                let before = self.config.clone();
+                self.recreate()?;
+                if before != self.config {
+                    save_to_path(&self.path, &self.config)?;
+                }
+            }
             Action::DesktopChanged => {
                 self.refresh_desktop()?;
                 if let Some(search) = self.search.as_mut() {
@@ -888,6 +1004,8 @@ pub fn run() -> io::Result<()> {
             .map(|p| PathBuf::from(&p.dir))
             .collect(),
         config,
+        mouse_hook: None,
+        revision: 0,
         undo: UndoStack::new(20),
     };
     let initial = app.config.clone();
@@ -903,27 +1021,10 @@ pub fn run() -> io::Result<()> {
     if env::var_os("LITEFENCES_DESKTOP_LOG_DIR").is_none() {
         tray::migrate_autostart();
     }
-    let s = &app.config.settings;
-    if !hooks::register_hotkey(
-        windows::Win32::Foundation::HWND(hwnd),
-        1,
-        s.hotkey_modifiers,
-        s.hotkey_key,
-    ) {
-        log("快捷键注册失败");
-    }
+    app.bind_inputs();
     if !hooks::register_search(hwnd) {
         log("快速搜索快捷键注册失败");
     }
-    let _hook = if s.double_click_hide {
-        let hook = hooks::MouseHook::install(hwnd);
-        if hook.is_none() {
-            log("桌面双击钩子安装失败");
-        }
-        hook
-    } else {
-        None
-    };
     host::toggle_native_desktop_icons(false, &app.flag);
     app.maintenance();
     let mut msg = MSG::default();

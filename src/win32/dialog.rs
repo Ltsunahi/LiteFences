@@ -13,6 +13,59 @@ use windows_sys::Win32::{
     UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+pub fn pick_save_json(owner: HWND, title: &str, default_name: &str) -> Option<PathBuf> {
+    pick_json(owner, title, Some(default_name))
+}
+pub fn pick_open_json(owner: HWND, title: &str) -> Option<PathBuf> {
+    pick_json(owner, title, None)
+}
+fn pick_json(owner: HWND, title: &str, default_name: Option<&str>) -> Option<PathBuf> {
+    use windows::core::{PCWSTR, w};
+    with_com(|| {
+        // SAFETY: UI 线程的 COM 单元覆盖对话框生命周期，筛选器使用静态宽字符串。
+        let dlg: IFileDialog = unsafe {
+            let (dlg, flags): (IFileDialog, _) = if let Some(name) = default_name {
+                let save: IFileSaveDialog =
+                    CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                save.SetFileName(PCWSTR(to_wide(name).as_ptr())).ok()?;
+                (save.into(), FOS_OVERWRITEPROMPT)
+            } else {
+                let open: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                (open.into(), FOS_FILEMUSTEXIST)
+            };
+            dlg.SetOptions(
+                dlg.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | flags,
+            )
+            .ok()?;
+            dlg.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+                pszName: w!("JSON (*.json)"),
+                pszSpec: w!("*.json"),
+            }])
+            .ok()?;
+            dlg.SetDefaultExtension(w!("json")).ok()?;
+            dlg
+        };
+        show_picker(&dlg, owner, title)
+    })
+}
+fn show_picker(dlg: &IFileDialog, owner: HWND, title: &str) -> Option<PathBuf> {
+    // SAFETY: 同步显示期间所有者有效，复制路径后释放 COM 分配的缓冲区。
+    unsafe {
+        dlg.SetTitle(windows::core::PCWSTR(to_wide(title).as_ptr()))
+            .ok()?;
+        dlg.Show(Some(owner)).ok()?;
+        let p = dlg
+            .GetResult()
+            .ok()?
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .ok()?;
+        let path = OsString::from_wide(p.as_wide());
+        CoTaskMemFree(Some(p.0.cast()));
+        Some(path.into())
+    }
+}
+
 pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
     with_com(|| {
         // SAFETY: 在 UI 单元中创建并释放对话框，复制路径后归还 COM 缓冲区。
@@ -23,17 +76,7 @@ pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
                 dlg.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
             )
             .ok()?;
-            dlg.SetTitle(windows::core::PCWSTR(to_wide(title).as_ptr()))
-                .ok()?;
-            dlg.Show(Some(owner)).ok()?;
-            let p = dlg
-                .GetResult()
-                .ok()?
-                .GetDisplayName(SIGDN_FILESYSPATH)
-                .ok()?;
-            let path = OsString::from_wide(p.as_wide());
-            CoTaskMemFree(Some(p.0.cast()));
-            Some(path.into())
+            show_picker(&dlg, owner, title)
         }
     })
 }

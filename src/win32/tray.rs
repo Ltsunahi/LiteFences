@@ -94,6 +94,8 @@ pub const NEW: usize = 2;
 pub const REFRESH: usize = 3;
 pub const ICONS: usize = 4;
 pub const START: usize = 5;
+pub const EXPORT: usize = 46;
+pub const IMPORT: usize = 47;
 pub const CONFIG: usize = 6;
 pub const QUIT: usize = 7;
 pub const PORTAL: usize = 40;
@@ -202,6 +204,8 @@ pub(crate) fn menu(
         item(m, ICONS, "隐藏原生桌面图标", icons);
         item(m, START, "开机启动", is_autostart_enabled());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
+        item(m, EXPORT, "导出配置…", false);
+        item(m, IMPORT, "导入配置…", false);
         item(m, CONFIG, "打开配置文件夹", false);
         item(m, QUIT, "退出", false);
         let mut p = POINT::default();

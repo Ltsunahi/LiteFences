@@ -9,10 +9,10 @@ pub struct RectI {
 }
 impl RectI {
     pub fn right(self) -> i32 {
-        self.x + self.width
+        self.x.saturating_add(self.width)
     }
     pub fn bottom(self) -> i32 {
-        self.y + self.height
+        self.y.saturating_add(self.height)
     }
     pub fn contains(self, x: i32, y: i32) -> bool {
         (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
@@ -97,6 +97,36 @@ pub fn auto_place_fences(count: usize, area: RectI, dpi: u32) -> Vec<FenceBounds
             height,
         })
         .collect()
+}
+
+/// 面积相同时优先枚举顺序。完全离屏时用两倍中心坐标避免舍入。
+pub fn clamp_to_nearest_monitor(
+    bounds: FenceBounds,
+    monitors: &[RectI],
+    min_w: i32,
+    min_h: i32,
+) -> FenceBounds {
+    let b = RectI::from(bounds);
+    let overlap = |x: i32, w: i32, y: i32, h: i32| {
+        ((i64::from(x) + i64::from(w)).min(i64::from(y) + i64::from(h)) - i64::from(x.max(y)))
+            .max(0)
+    };
+    let delta = |x: i32, w: i32, y: i32, h: i32| {
+        (2 * (i128::from(x) - i128::from(y)) + i128::from(w) - i128::from(h)).pow(2)
+    };
+    let nearest = monitors
+        .iter()
+        .filter(|m| m.width > 0 && m.height > 0)
+        .min_by_key(|m| {
+            let area = overlap(b.x, b.width, m.x, m.width) * overlap(b.y, b.height, m.y, m.height);
+            let distance = if area == 0 {
+                delta(b.x, b.width, m.x, m.width) + delta(b.y, b.height, m.y, m.height)
+            } else {
+                0
+            };
+            (-area, distance)
+        });
+    nearest.map_or(bounds, |&area| clamp_bounds(bounds, area, min_w, min_h))
 }
 
 pub fn clamp_bounds(mut b: FenceBounds, area: RectI, min_w: i32, min_h: i32) -> FenceBounds {
@@ -309,6 +339,69 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn negative_monitor() {
+        let primary = RectI {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let left = RectI {
+            x: -1920,
+            ..primary
+        };
+        let b = FenceBounds {
+            x: -1800,
+            y: 25,
+            width: 400,
+            height: 300,
+        };
+        assert_eq!(clamp_to_nearest_monitor(b, &[primary, left], 144, 72), b);
+        assert_eq!(
+            clamp_to_nearest_monitor(FenceBounds { x: -250, ..b }, &[primary, left], 144, 72).x,
+            -400
+        );
+    }
+    #[test]
+    fn disconnected_monitor() {
+        let primary = RectI {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let b = FenceBounds {
+            x: -1800,
+            y: 25,
+            width: 400,
+            height: 300,
+        };
+        assert_eq!(
+            clamp_to_nearest_monitor(b, &[RectI { x: 1920, ..primary }, primary], 144, 72),
+            FenceBounds { x: 0, ..b }
+        );
+        assert_eq!(clamp_to_nearest_monitor(b, &[], 144, 72), b);
+    }
+    #[test]
+    fn oversized_monitor_fit() {
+        let area = RectI {
+            x: -800,
+            y: -600,
+            width: 800,
+            height: 560,
+        };
+        let b = FenceBounds {
+            x: -1000,
+            y: -800,
+            width: 3200,
+            height: 2000,
+        };
+        assert_eq!(
+            RectI::from(clamp_to_nearest_monitor(b, &[area], 144, 72)),
+            area
+        );
     }
     #[test]
     fn clamp_and_snap() {

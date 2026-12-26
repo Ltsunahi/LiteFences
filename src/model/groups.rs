@@ -346,6 +346,31 @@ mod tests {
 }
 
 #[test]
+fn undo_redo_manual_move_over_rule() {
+    let mut c = Config::default();
+    let mut docs = new_group("文档".into());
+    docs.rules.push(".pdf".into());
+    c.groups = vec![docs, new_group("收藏".into()), new_group("其它".into())];
+    let mut history = crate::model::undo::UndoStack::default();
+    let group = |c: &Config| destination(c, 2, "报告", "报告.PDF");
+    assert_eq!(group(&c), 0);
+    for target in [1, 2] {
+        history.push(c.clone());
+        assert!(move_to_group(&mut c, target, &["报告.PDF".into()]));
+        assert_eq!(group(&c), target);
+    }
+    for target in [1, 0] {
+        assert!(history.undo(&mut c));
+        assert_eq!(group(&c), target);
+    }
+    assert!(c.groups.iter().all(|g| g.paths.is_empty()));
+    for target in [1, 2] {
+        assert!(history.redo(&mut c));
+        assert_eq!(group(&c), target);
+        assert_eq!(destination(&c, 2, "新文件", "新文件.pdf"), 0);
+    }
+}
+#[test]
 fn renamed_fallback_and_rule_membership() {
     let mut c = Config::default();
     let mut other = new_group("未分类".into());

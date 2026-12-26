@@ -185,6 +185,18 @@ impl Drop for FenceWindow {
     }
 }
 impl FenceWindow {
+    /// 按目标屏幕的 DPI 限制展开尺寸，折叠时仍保留可恢复的高度。
+    pub fn fit_bounds(b: FenceBounds, areas: &[RectI], monitors: &[(RectI, u32)]) -> FenceBounds {
+        let fit = clamp_to_nearest_monitor(b, areas, 1, 1);
+        let Some(&(area, dpi)) = monitors
+            .iter()
+            .find(|(area, _)| area.contains(fit.x, fit.y))
+        else {
+            return fit;
+        };
+        let dpi = dpi.max(96);
+        clamp_bounds(fit, area, (144 * dpi / 96) as i32, (72 * dpi / 96) as i32)
+    }
     pub fn create(
         shared: Rc<D2dShared>,
         loader: IconLoader,
@@ -241,13 +253,11 @@ impl FenceWindow {
         desktop_host::pin_to_desktop_bottom(hwnd);
         // SAFETY: hwnd 刚创建且仍隐藏。
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-        let expanded_height = b.height.max((72 * dpi / 96) as i32);
-        spec.bounds.height = if spec.rolled_up {
-            ((36 * dpi + 48) / 96) as i32
-        } else {
-            expanded_height
-        };
-        spec.bounds.width = b.width.max((144 * dpi / 96) as i32);
+        // fit_bounds 已将最小尺寸限制在工作区内，避免在小屏上再次撑大。
+        let expanded_height = b.height;
+        if spec.rolled_up {
+            spec.bounds.height = expanded_height.min(((36 * dpi + 48) / 96) as i32);
+        }
         let b = spec.bounds;
         let surface = match position(hwnd, b)
             .and_then(|_| FenceSurface::new(shared, hwnd, b.width as u32, b.height as u32))

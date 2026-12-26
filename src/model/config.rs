@@ -208,6 +208,23 @@ fn supported(mut config: Config) -> io::Result<Config> {
     Ok(config)
 }
 
+pub fn parse_import_bytes(bytes: &[u8]) -> io::Result<Config> {
+    // serde 也允许按字段顺序解码数组，避免误把空数组导入为默认配置。
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "配置必须是 JSON 对象",
+        ));
+    }
+    supported(
+        serde_json::from_slice(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+    )
+}
+
+pub fn export_to_path(path: &Path, config: &Config) -> io::Result<()> {
+    replace(path, &serde_json::to_vec_pretty(config)?)
+}
+
 pub fn load_from_path(path: &Path) -> io::Result<Config> {
     let primary = read(path)?;
     if let Some(bytes) = &primary {
@@ -245,6 +262,38 @@ pub fn save_to_path(path: &Path, config: &Config) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn import_039() {
+        let c = parse_import_bytes(include_bytes!("fixtures/v0.3.9-items.json")).unwrap();
+        assert_eq!(c.items[1].name, "Y");
+        assert_eq!(c.version, CONFIG_VERSION);
+        assert_eq!(
+            parse_import_bytes(br#"{"version":0}"#).unwrap().version,
+            CONFIG_VERSION
+        );
+    }
+    #[test]
+    fn import_040() {
+        let c=parse_import_bytes(br#"{"version":1,"settings":{"theme_mode":"Dark"},"groups":[{"name":"Docs","bounds":{"x":-900,"y":20,"width":320,"height":200}}]}"#).unwrap();
+        assert_eq!(c.settings.theme_mode, ThemeMode::Dark);
+        assert_eq!(c.groups[0].bounds.unwrap().x, -900);
+    }
+    #[test]
+    fn import_future() {
+        assert_eq!(
+            parse_import_bytes(br#"{"version":99}"#).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+    #[test]
+    fn import_malformed() {
+        for input in ["{", "[]", r#"{"groups":false}"#] {
+            assert_eq!(
+                parse_import_bytes(input.as_bytes()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
     const LEGACY: &str = include_str!("fixtures/config.json");
 
     #[test]
@@ -300,6 +349,27 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Config>(&bytes).unwrap(), c);
     }
 
+    #[test]
+    fn export_and_import_with_backup() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("litefences-export-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("config.json");
+        let export = dir.join("export.json");
+        fs::write(&path, LEGACY)?;
+        fs::write(&export, b"old")?;
+        let config = Config::default();
+        export_to_path(&export, &config)?;
+        let bytes = fs::read(&export)?;
+        assert_eq!(bytes, serde_json::to_vec_pretty(&config)?);
+        assert!(!export.with_added_extension("bak").exists());
+        save_to_path(&path, &parse_import_bytes(&bytes)?)?;
+        assert_eq!(load_from_path(&path)?, config);
+        assert_eq!(
+            fs::read_to_string(path.with_added_extension("bak"))?,
+            LEGACY
+        );
+        fs::remove_dir_all(dir)
+    }
     #[test]
     fn atomic_save_and_recovery() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!(
