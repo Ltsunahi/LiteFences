@@ -1,0 +1,200 @@
+use std::{cmp::Reverse, collections::HashMap, sync::LazyLock};
+
+fn extension(path: &str) -> &str {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    file.rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or("", |(_, ext)| ext)
+}
+
+pub fn matches_rules(name: &str, path: &str, rules: &[String]) -> bool {
+    let name = name.to_lowercase();
+    rules.iter().any(|rule| {
+        let rule = rule.trim();
+        if let Some(ext) = rule.strip_prefix('.') {
+            !ext.is_empty() && extension(path).eq_ignore_ascii_case(ext)
+        } else {
+            !rule.is_empty() && name.contains(&rule.to_lowercase())
+        }
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortMode {
+    FolderFirst,
+    Name,
+    Usage,
+    Extension,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Item<'a> {
+    pub name: &'a str,
+    pub path: &'a str,
+    pub is_folder: bool,
+    pub count: u32,
+    pub last_used: u64,
+}
+
+pub fn sort_items(items: &mut [Item<'_>], mode: SortMode) {
+    items.sort_by_cached_key(|item| {
+        let folder = mode == SortMode::FolderFirst && !item.is_folder;
+        let usage = if mode == SortMode::Usage {
+            (item.count, item.last_used)
+        } else {
+            (0, 0)
+        };
+        let ext = if mode == SortMode::Extension {
+            extension(item.path)
+        } else {
+            ""
+        };
+        (
+            folder,
+            Reverse(usage),
+            ext.to_lowercase(),
+            item.name.to_lowercase(),
+        )
+    });
+}
+
+static PINYIN: LazyLock<HashMap<char, &'static str>> = LazyLock::new(|| {
+    include_str!("pinyin_data.txt")
+        .lines()
+        .filter_map(|line| {
+            let (han, readings) = line.split_once('\t')?;
+            Some((han.chars().next()?, readings))
+        })
+        .collect()
+});
+
+/// 每个字符只保存可选读音，避免多音字组合数指数增长。
+pub struct SearchKey {
+    name: String,
+    ext: String,
+    acronym: String,
+    syllables: Vec<&'static str>,
+}
+impl SearchKey {
+    pub fn new(name: &str, path: &str) -> Self {
+        let mut acronym = String::new();
+        let mut prev = None::<char>;
+        let mut syllables = vec![];
+        for ch in name.chars() {
+            if ch.is_ascii_alphanumeric()
+                && (prev.is_none_or(|p| !p.is_ascii_alphanumeric())
+                    || ch.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase()))
+            {
+                acronym.push(ch.to_ascii_lowercase());
+            }
+            prev = Some(ch);
+            if !ch.is_ascii()
+                && let Some(&readings) = PINYIN.get(&ch)
+            {
+                syllables.push(readings)
+            }
+        }
+        Self {
+            name: name.to_lowercase(),
+            ext: extension(path).to_lowercase(),
+            acronym,
+            syllables,
+        }
+    }
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        if let Some(ext) = q.strip_prefix('.') {
+            return !ext.is_empty() && self.ext == ext;
+        }
+        self.name.contains(&q)
+            || self.acronym.contains(&q)
+            || (!self.syllables.is_empty()
+                && q.is_ascii()
+                && (self.phonetic(&q, false) || self.phonetic(&q, true)))
+    }
+    fn phonetic(&self, q: &str, initials: bool) -> bool {
+        // 仅保留能延续到下一个汉字的查询前缀长度。
+        let mut active = Vec::<usize>::new();
+        let mut next = Vec::new();
+        for readings in &self.syllables {
+            next.clear();
+            for word in readings.split(',').filter(|s| !s.is_empty()) {
+                let word = if initials { &word[..1] } else { word };
+                if word.contains(q) {
+                    return true;
+                }
+                for &n in &active {
+                    if word.starts_with(&q[n..]) {
+                        return true;
+                    }
+                    if q[n..].starts_with(word) {
+                        next.push(n + word.len());
+                    }
+                }
+                for n in 1..=word.len().min(q.len()) {
+                    if word.ends_with(&q[..n]) {
+                        next.push(n)
+                    }
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            std::mem::swap(&mut active, &mut next);
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grouping() {
+        let rules = [".pdf".into(), "Report".into()];
+        assert!(matches_rules("会议", "a.PDF", &rules));
+        assert!(matches_rules("new REPORT", "a.doc", &rules));
+        assert!(!matches_rules("会议", "a.pdf.bak", &rules));
+    }
+    #[test]
+    fn sorting() {
+        let mut items = [
+            Item {
+                name: "Zulu",
+                is_folder: true,
+                ..Default::default()
+            },
+            Item {
+                name: "alpha",
+                path: "a.txt",
+                count: 2,
+                ..Default::default()
+            },
+            Item {
+                name: "Beta",
+                path: "b.pdf",
+                count: 2,
+                last_used: 1,
+                ..Default::default()
+            },
+        ];
+        for (mode, names) in [
+            (SortMode::Name, ["alpha", "Beta", "Zulu"]),
+            (SortMode::Usage, ["Beta", "alpha", "Zulu"]),
+            (SortMode::FolderFirst, ["Zulu", "alpha", "Beta"]),
+            (SortMode::Extension, ["Zulu", "Beta", "alpha"]),
+        ] {
+            sort_items(&mut items, mode);
+            assert_eq!(items.map(|i| i.name), names);
+        }
+    }
+    #[test]
+    fn search() {
+        let key = SearchKey::new("重庆文件", r"C:\工作\重庆文件.PDF");
+        for q in ["庆文", "chongqing", "zhongqing", "cqwj", "WJ", ".pdf"] {
+            assert!(key.matches(q), "{q}")
+        }
+        assert!(!key.matches(".doc"));
+        let key = SearchKey::new("Visual Studio Code", "Code.exe");
+        assert!(key.matches("vsc") && key.matches("STUDIO") && !key.matches(".ex"));
+    }
+}

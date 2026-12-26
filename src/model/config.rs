@@ -1,0 +1,342 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+/// 当前配置格式版本。加字段不用改它；只有不兼容改动才加 1。
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub version: u32,
+    pub settings: SettingsSection,
+    /// 面板顺序 + 显示名 + 自定义图标（顺序即面板顺序）。
+    pub items: Vec<ItemEntry>,
+    /// 分组与组内路径（入口组不在这里，见 portals）。
+    pub groups: Vec<GroupEntry>,
+    pub portals: Vec<PortalEntry>,
+    /// 手动添加的图标。
+    pub custom: Vec<String>,
+    /// 从面板移除、不再显示的桌面图标。
+    pub hidden: Vec<String>,
+    /// 首次使用引导是否已经看过。
+    pub onboarded: bool,
+    /// 各项目启动频次与最近启动时间（用于搜索同分排序加权）。
+    pub usage: std::collections::BTreeMap<String, UsageEntry>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageEntry {
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub last_used: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct SettingsSection {
+    pub hotkey_modifiers: u32,
+    pub hotkey_key: u32,
+    pub theme: String,
+    pub lang: String,
+    /// 是否自动检查更新；旧配置没有这个字段时补 true。
+    pub check_updates: bool,
+    /// 图标尺寸档位：`compact` / `normal` / `large`。
+    pub density: String,
+    /// 是否在面板顶部显示「最近常用」栏。
+    pub show_recent: bool,
+    /// 前台全屏应用运行时是否跳过唤出。
+    pub ignore_fullscreen: bool,
+    /// 多屏唤出位置策略：`cursor` / `primary`。
+    pub monitor: String,
+    pub backdrop: BackdropStyle,
+    pub theme_mode: ThemeMode,
+    pub double_click_hide: bool,
+    pub snap_to_edges: bool,
+    pub snap_distance: i32,
+    pub fence_opacity: f32,
+}
+
+impl Default for SettingsSection {
+    fn default() -> Self {
+        Self {
+            hotkey_modifiers: 0x0003, // Ctrl + Alt
+            hotkey_key: 0x20,         // Space
+            theme: "space".to_string(),
+            lang: "auto".to_string(),
+            check_updates: true,
+            density: "normal".into(),
+            show_recent: true,
+            ignore_fullscreen: true,
+            monitor: "cursor".into(),
+            backdrop: BackdropStyle::default(),
+            theme_mode: ThemeMode::default(),
+            double_click_hide: true,
+            snap_to_edges: true,
+            snap_distance: 12,
+            fence_opacity: 0.85,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ItemEntry {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GroupEntry {
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// 自动归组规则：扩展名（如 `.pdf`）或名称关键字（如 `会议`）。
+    #[serde(default)]
+    pub rules: Vec<String>,
+    /// 分组强调色标 key（如 `blue` / `green`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<FenceBounds>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PortalEntry {
+    pub dir: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+    /// `folder` / `name` / `time`。
+    #[serde(default)]
+    pub sort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<FenceBounds>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FenceBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackdropStyle {
+    #[default]
+    Acrylic,
+    Mica,
+    MicaAlt,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            settings: SettingsSection::default(),
+            items: vec![],
+            groups: vec![],
+            portals: vec![],
+            custom: vec![],
+            hidden: vec![],
+            onboarded: false,
+            usage: Default::default(),
+        }
+    }
+}
+
+// 同目录替换，避免跨卷移动或直接截断原件。
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn supported(mut config: Config) -> io::Result<Config> {
+    if config.version > CONFIG_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "配置来自更高版本",
+        ));
+    }
+    config.version = CONFIG_VERSION;
+    Ok(config)
+}
+
+pub fn load_from_path(path: &Path) -> io::Result<Config> {
+    let primary = read(path)?;
+    if let Some(bytes) = &primary {
+        if let Ok(config) = serde_json::from_slice(bytes) {
+            return supported(config);
+        }
+        replace(&path.with_extension("broken.json"), bytes)?;
+    }
+    if let Some(bytes) = read(&path.with_added_extension("bak"))? {
+        let config = supported(serde_json::from_slice(&bytes)?)?;
+        replace(path, &bytes)?;
+        return Ok(config);
+    }
+    Ok(Config::default())
+}
+
+pub fn save_to_path(path: &Path, config: &Config) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(&supported(config.clone())?)?;
+    if let Some(previous) = read(path)? {
+        match serde_json::from_slice(&previous) {
+            Ok(old) => {
+                supported(old)?;
+                replace(&path.with_added_extension("bak"), &previous)?;
+            }
+            Err(_) => replace(&path.with_extension("broken.json"), &previous)?,
+        }
+    }
+    replace(path, &bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEGACY: &str = include_str!("fixtures/config.json");
+
+    #[test]
+    fn legacy_missing_fields() {
+        // 原样提取自 v0.3.9 的 store.rs 测试（e7ec3d1）。
+        let c: Config = serde_json::from_str(include_str!("fixtures/v0.3.9-items.json")).unwrap();
+        assert_eq!(c.items[0].path, r"C:\x");
+        assert_eq!(c.items[0].name, "");
+        assert_eq!(c.items[1].name, "Y");
+        assert_eq!(c.settings, SettingsSection::default());
+        assert!(c.usage.is_empty());
+    }
+
+    #[test]
+    fn legacy_round_trip() {
+        let mut c: Config = serde_json::from_str(LEGACY).unwrap();
+        assert_eq!(c.settings.backdrop, BackdropStyle::Acrylic);
+        assert_eq!(c.settings.theme_mode, ThemeMode::System);
+        assert!(c.settings.double_click_hide && c.settings.snap_to_edges);
+        assert_eq!(c.settings.snap_distance, 12);
+        assert_eq!(c.settings.fence_opacity, 0.85);
+        let mut saved = serde_json::to_value(&c).unwrap();
+        let settings = saved["settings"].as_object_mut().unwrap();
+        for key in [
+            "backdrop",
+            "theme_mode",
+            "double_click_hide",
+            "snap_to_edges",
+            "snap_distance",
+            "fence_opacity",
+        ] {
+            settings.remove(key);
+        }
+        assert_eq!(
+            saved,
+            serde_json::from_str::<serde_json::Value>(LEGACY).unwrap()
+        );
+        c.settings.backdrop = BackdropStyle::MicaAlt;
+        c.settings.theme_mode = ThemeMode::Dark;
+        let bounds = Some(FenceBounds {
+            x: -800,
+            y: 10,
+            width: 300,
+            height: 450,
+        });
+        c.groups[0].bounds = bounds;
+        c.portals[0].bounds = bounds;
+        let bytes = serde_json::to_vec(&c).unwrap();
+        assert_eq!(serde_json::from_slice::<Config>(&bytes).unwrap(), c);
+    }
+
+    #[test]
+    fn atomic_save_and_recovery() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "litefences-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("config.json");
+        let bak = dir.join("config.json.bak");
+        assert_eq!(load_from_path(&path)?, Config::default());
+        fs::create_dir(&dir)?;
+        fs::write(&path, LEGACY)?;
+        let old = load_from_path(&path)?;
+        let mut new = old.clone();
+        new.settings.snap_distance = 24;
+        save_to_path(&path, &new)?;
+        assert_eq!(load_from_path(&path)?, new);
+        assert_eq!(fs::read_to_string(&bak)?, LEGACY);
+        save_to_path(&path, &old)?;
+        fs::write(&path, [0xff])?;
+        assert_eq!(load_from_path(&path)?, new);
+        assert_eq!(fs::read(&path)?, fs::read(&bak)?);
+        assert_eq!(fs::read(dir.join("config.broken.json"))?, [0xff]);
+        assert_eq!(fs::read_dir(&dir)?.count(), 3);
+        fs::remove_file(&path)?;
+        assert_eq!(load_from_path(&path)?, new);
+        fs::write(&path, r#"{"version":99}"#)?;
+        assert_eq!(
+            load_from_path(&path).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(save_to_path(&path, &new).is_err());
+        fs::remove_dir_all(dir)
+    }
+}
+
+#[test]
+fn atomic_replace_failure_keeps_original() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("litefences-atomic-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let path = dir.join("config.json");
+    replace(&path, b"first")?;
+    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, b"busy")?;
+    assert!(replace(&path, b"second").is_err());
+    assert_eq!(fs::read(&path)?, b"first");
+    assert_eq!(fs::read(&tmp)?, b"busy");
+    fs::remove_file(tmp)?;
+    replace(&path, b"second")?;
+    assert_eq!(fs::read(&path)?, b"second");
+    fs::remove_dir_all(dir)
+}

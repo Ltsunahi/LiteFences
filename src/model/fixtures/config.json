@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "settings": {
+    "hotkey_modifiers": 5,
+    "hotkey_key": 65,
+    "theme": "space",
+    "lang": "zh",
+    "check_updates": false,
+    "density": "large",
+    "show_recent": false,
+    "ignore_fullscreen": false,
+    "monitor": "primary"
+  },
+  "items": [
+    {"path": "C:\\Tools\\a.exe", "name": "编辑器", "icon": "D:\\图标\\a.ico"}
+  ],
+  "groups": [
+    {"name": "开发", "collapsed": true, "paths": ["C:\\Tools\\a.exe"], "rules": [".exe", "编辑"], "color": "blue"}
+  ],
+  "portals": [
+    {"dir": "D:\\项目", "name": "项目", "collapsed": false, "sort": "folder"}
+  ],
+  "custom": ["C:\\Tools\\a.exe"],
+  "hidden": ["C:\\Users\\Public\\Desktop\\old.lnk"],
+  "onboarded": true,
+  "usage": {"c:\\tools\\a.exe": {"count": 42, "last_used": 1795682349}}
+}

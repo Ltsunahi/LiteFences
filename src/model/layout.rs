@@ -1,0 +1,414 @@
+use super::config::FenceBounds;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RectI {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+impl RectI {
+    pub fn right(self) -> i32 {
+        self.x + self.width
+    }
+    pub fn bottom(self) -> i32 {
+        self.y + self.height
+    }
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
+    }
+    pub fn intersects(self, other: Self) -> bool {
+        self.x.max(other.x) < self.right().min(other.right())
+            && self.y.max(other.y) < self.bottom().min(other.bottom())
+    }
+}
+impl From<FenceBounds> for RectI {
+    fn from(b: FenceBounds) -> Self {
+        Self {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Large,
+}
+impl Density {
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "compact" => Self::Compact,
+            "large" => Self::Large,
+            _ => Self::Normal,
+        }
+    }
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.85,
+            Self::Normal => 1.,
+            Self::Large => 1.22,
+        }
+    }
+}
+
+fn pixels(dip: f32, dpi: u32) -> i32 {
+    (dip * dpi.max(1) as f32 / 96.).round().max(1.) as i32
+}
+
+/// 优先按理想宽度排满一行，空间不足时缩小卡片与间距。
+pub fn auto_place_fences(count: usize, area: RectI, dpi: u32) -> Vec<FenceBounds> {
+    if count == 0 || area.width <= 0 || area.height <= 0 {
+        return vec![];
+    }
+    let count = count.min(area.width as usize * area.height as usize);
+    // 大量窗口时按工作区宽高比增加列数，避免卡片被挤成横条。
+    let balanced = (count as f64 * area.width as f64 / area.height as f64 * 300. / 352.)
+        .sqrt()
+        .round() as usize;
+    let cols = (area.width / pixels(368., dpi)).max(1) as usize;
+    let cols = cols
+        .max(balanced)
+        .max(count.div_ceil(area.height as usize))
+        .min(count)
+        .min(area.width as usize);
+    let rows = count.div_ceil(cols);
+    let gap = pixels(16., dpi);
+    let axis = |size: i32, n: usize, ideal: f32| {
+        let cell = size / n as i32;
+        let pad = gap.min(cell / 3);
+        let length = ((size - pad) / n as i32 - pad)
+            .min(pixels(ideal, dpi))
+            .max(1);
+        (length, pad)
+    };
+    let (width, gx) = axis(area.width, cols, 352.);
+    let (height, gy) = axis(area.height, rows, 300.);
+    (0..count)
+        .map(|i| FenceBounds {
+            x: area.x + gx + (i % cols) as i32 * (width + gx),
+            y: area.y + gy + (i / cols) as i32 * (height + gy),
+            width,
+            height,
+        })
+        .collect()
+}
+
+pub fn clamp_bounds(mut b: FenceBounds, area: RectI, min_w: i32, min_h: i32) -> FenceBounds {
+    b.width = b.width.max(min_w).max(0).min(area.width.max(0));
+    b.height = b.height.max(min_h).max(0).min(area.height.max(0));
+    b.x = b.x.clamp(area.x, (area.right() - b.width).max(area.x));
+    b.y = b.y.clamp(area.y, (area.bottom() - b.height).max(area.y));
+    b
+}
+
+pub fn snap_bounds(
+    b: FenceBounds,
+    others: &[FenceBounds],
+    area: RectI,
+    threshold: i32,
+) -> FenceBounds {
+    // 每个轴独立选最近的边，始终以原始候选位置计算距离。
+    let snap = |pos: i32, size: i32, start: i32, end: i32, axis: fn(&FenceBounds) -> (i32, i32)| {
+        let targets = others.iter().flat_map(|other| {
+            let (a, len) = axis(other);
+            [a, a + len, a - size, a + len - size]
+        });
+        [start, end - size]
+            .into_iter()
+            .chain(targets)
+            .filter(|&v| {
+                v >= start && v <= end - size && pos.abs_diff(v) <= threshold.max(0) as u32
+            })
+            .min_by_key(|&v| pos.abs_diff(v))
+            .unwrap_or(pos)
+    };
+    FenceBounds {
+        x: snap(b.x, b.width, area.x, area.right(), |o| (o.x, o.width)),
+        y: snap(b.y, b.height, area.y, area.bottom(), |o| (o.y, o.height)),
+        ..b
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    None,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+pub fn hit_test_resize_edge(x: i32, y: i32, w: i32, h: i32, border: i32) -> ResizeEdge {
+    use ResizeEdge::*;
+    if !(0..w).contains(&x) || !(0..h).contains(&y) || border <= 0 {
+        return None;
+    }
+    match (x < border, x >= w - border, y < border, y >= h - border) {
+        (true, _, true, _) => TopLeft,
+        (_, true, true, _) => TopRight,
+        (true, _, _, true) => BottomLeft,
+        (_, true, _, true) => BottomRight,
+        (true, _, _, _) => Left,
+        (_, true, _, _) => Right,
+        (_, _, true, _) => Top,
+        (_, _, _, true) => Bottom,
+        _ => None,
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitTarget {
+    Header,
+    FoldButton,
+    Tile(usize),
+    ContentEmpty,
+    Scrollbar,
+    None,
+}
+
+#[derive(Debug, Default)]
+pub struct FenceLayout {
+    pub header: RectI,
+    pub fold_button: RectI,
+    pub viewport: RectI,
+    /// 客户区坐标，索引与项目一一对应。绘制时按 viewport 裁剪。
+    pub tiles: Vec<RectI>,
+    pub scrollbar: Option<RectI>,
+    pub max_scroll: i32,
+    pub scroll_y: i32,
+}
+impl FenceLayout {
+    pub fn hit_test(&self, x: i32, y: i32) -> HitTarget {
+        if self.fold_button.contains(x, y) {
+            return HitTarget::FoldButton;
+        }
+        if self.header.contains(x, y) {
+            return HitTarget::Header;
+        }
+        if self.scrollbar.is_some_and(|r| r.contains(x, y)) {
+            return HitTarget::Scrollbar;
+        }
+        if !self.viewport.contains(x, y) {
+            return HitTarget::None;
+        }
+        self.tiles
+            .iter()
+            .position(|r| r.contains(x, y))
+            .map_or(HitTarget::ContentEmpty, HitTarget::Tile)
+    }
+}
+pub fn compute_fence_layout(
+    client_w: i32,
+    client_h: i32,
+    dpi: u32,
+    density: Density,
+    item_count: usize,
+    scroll_y: i32,
+    rolled_up: bool,
+) -> FenceLayout {
+    let px = |v| pixels(v, dpi);
+    let w = client_w.max(0);
+    let h = client_h.max(0);
+    let top = px(36.).min(h);
+    let fold = top.min(w);
+    let mut layout = FenceLayout {
+        header: RectI {
+            x: 0,
+            y: 0,
+            width: w,
+            height: top,
+        },
+        fold_button: RectI {
+            x: w - fold,
+            y: 0,
+            width: fold,
+            height: top,
+        },
+        ..Default::default()
+    };
+    if rolled_up || h == top || w == 0 {
+        return layout;
+    }
+    let height = h - top;
+    let gap = px(6.).min(w / 5);
+    let tile_h = px(88. * density.scale());
+    let stride = tile_h + gap;
+    let grid = |width: i32| {
+        let cols = ((width - gap) / (px(82. * density.scale()) + gap)).max(1) as usize;
+        let rows = item_count.div_ceil(cols) as i32;
+        (
+            cols,
+            if rows == 0 {
+                0
+            } else {
+                (rows * stride + gap - height).max(0)
+            },
+        )
+    };
+    let mut width = w;
+    if grid(w).1 > 0 {
+        width -= px(10.).min(w / 4);
+        layout.scrollbar = Some(RectI {
+            x: width,
+            y: top,
+            width: w - width,
+            height,
+        });
+    }
+    let (cols, max_scroll) = grid(width);
+    layout.viewport = RectI {
+        x: 0,
+        y: top,
+        width,
+        height,
+    };
+    layout.max_scroll = max_scroll;
+    layout.scroll_y = scroll_y.clamp(0, max_scroll);
+    let tile_w = (width - gap) / cols as i32 - gap;
+    layout.tiles = (0..item_count)
+        .map(|i| RectI {
+            x: gap + (i % cols) as i32 * (tile_w + gap),
+            y: top + gap + (i / cols) as i32 * stride - layout.scroll_y,
+            width: tile_w,
+            height: tile_h,
+        })
+        .collect();
+    layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const AREA: RectI = RectI {
+        x: -1280,
+        y: 30,
+        width: 1280,
+        height: 720,
+    };
+    #[test]
+    fn placement() {
+        assert!(auto_place_fences(0, AREA, 96).is_empty());
+        for count in [1, 4, 15, 100] {
+            let cards = auto_place_fences(count, AREA, 144);
+            assert_eq!(cards.len(), count);
+            for (i, &b) in cards.iter().enumerate() {
+                assert_eq!(clamp_bounds(b, AREA, 1, 1), b);
+                assert!(b.x > AREA.x && b.y > AREA.y);
+                assert!(
+                    cards[..i]
+                        .iter()
+                        .all(|&other| !RectI::from(other).intersects(b.into()))
+                );
+            }
+        }
+    }
+    #[test]
+    fn clamp_and_snap() {
+        let b = FenceBounds {
+            x: -105,
+            y: 35,
+            width: 100,
+            height: 200,
+        };
+        let clamped = clamp_bounds(b, AREA, 200, 900);
+        assert_eq!(
+            clamped,
+            FenceBounds {
+                x: -200,
+                y: 30,
+                width: 200,
+                height: 720
+            }
+        );
+        assert_eq!(
+            snap_bounds(b, &[], AREA, 5),
+            FenceBounds {
+                x: -100,
+                y: 30,
+                ..b
+            }
+        );
+        let other = FenceBounds {
+            x: -212,
+            y: 34,
+            ..b
+        };
+        assert_eq!(
+            snap_bounds(b, &[other], AREA, 8),
+            FenceBounds {
+                x: -100,
+                y: 34,
+                ..b
+            }
+        );
+        let candidate = FenceBounds {
+            x: -115,
+            y: 236,
+            ..b
+        };
+        assert_eq!(
+            snap_bounds(candidate, &[other], AREA, 5),
+            FenceBounds {
+                x: -112,
+                y: 234,
+                ..b
+            }
+        );
+        assert_eq!(snap_bounds(candidate, &[other], AREA, 1), candidate);
+    }
+    #[test]
+    fn resize() {
+        use ResizeEdge::*;
+        let expected = [
+            TopLeft,
+            Top,
+            TopRight,
+            Left,
+            None,
+            Right,
+            BottomLeft,
+            Bottom,
+            BottomRight,
+        ];
+        for (i, edge) in expected.into_iter().enumerate() {
+            assert_eq!(
+                hit_test_resize_edge((i % 3 * 49) as i32, (i / 3 * 49) as i32, 100, 100, 4),
+                edge
+            );
+        }
+        assert_eq!(hit_test_resize_edge(100, 0, 100, 100, 4), None);
+    }
+    #[test]
+    fn normal_and_folded() {
+        let layout = compute_fence_layout(400, 300, 96, Density::Normal, 2, 50, false);
+        assert_eq!(layout.hit_test(2, 2), HitTarget::Header);
+        assert_eq!(layout.hit_test(399, 2), HitTarget::FoldButton);
+        assert_eq!(layout.hit_test(10, 50), HitTarget::Tile(0));
+        assert_eq!(layout.hit_test(10, 250), HitTarget::ContentEmpty);
+        assert_eq!(layout.hit_test(400, 20), HitTarget::None);
+        assert_eq!(layout.scroll_y, 0);
+        let rolled = compute_fence_layout(400, 300, 96, Density::Large, 100, 60, true);
+        assert!(rolled.tiles.is_empty() && rolled.scrollbar.is_none());
+        assert_eq!(rolled.hit_test(10, 50), HitTarget::None);
+        assert_eq!(rolled.hit_test(10, 5), HitTarget::Header);
+    }
+    #[test]
+    fn scroll() {
+        let l = compute_fence_layout(320, 270, 144, Density::Compact, 100, i32::MAX, false);
+        assert_eq!(l.max_scroll, l.scroll_y);
+        assert!(l.tiles[0].bottom() < 0);
+        let last = l.tiles[99];
+        assert!(last.bottom() <= 270);
+        assert_eq!(l.hit_test(last.x, last.y), HitTarget::Tile(99));
+        assert_eq!(l.hit_test(319, 200), HitTarget::Scrollbar);
+        assert_eq!(l.hit_test(20, 25), HitTarget::Header);
+    }
+}
