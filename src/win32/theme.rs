@@ -15,7 +15,7 @@ pub struct ColorRgba {
     pub a: f32,
 }
 impl ColorRgba {
-    fn rgb(r: u8, g: u8, b: u8) -> Self {
+    pub(crate) fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self {
             r: r as f32 / 255.,
             g: g as f32 / 255.,

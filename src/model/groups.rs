@@ -1,8 +1,10 @@
+use super::rules::{Item, SortMode, sort_items};
 use super::{
     config::*,
     layout::{RectI, auto_place_fences},
     rules::matches_rules,
 };
+use std::collections::{HashMap, HashSet};
 
 pub fn key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
@@ -10,6 +12,7 @@ pub fn key(path: &str) -> String {
 
 pub fn new_group(name: String) -> GroupEntry {
     GroupEntry {
+        fallback: false,
         name,
         collapsed: false,
         paths: vec![],
@@ -19,15 +22,18 @@ pub fn new_group(name: String) -> GroupEntry {
     }
 }
 
-pub fn prepare(c: &mut Config, area: RectI, dpi: u32) -> usize {
-    let fallback = c
-        .groups
+pub fn fallback_index(c: &Config) -> Option<usize> {
+    c.groups
         .iter()
-        .position(|g| g.name == "其它")
-        .unwrap_or_else(|| {
-            c.groups.push(new_group("其它".into()));
-            c.groups.len() - 1
-        });
+        .position(|g| g.fallback)
+        .or_else(|| c.groups.iter().position(|g| g.name == "其它"))
+}
+
+pub fn prepare(c: &mut Config, area: RectI, dpi: u32) -> usize {
+    let fallback = fallback_index(c).unwrap_or_else(|| {
+        c.groups.push(new_group("其它".into()));
+        c.groups.len() - 1
+    });
     let mut slots: Vec<_> = c
         .groups
         .iter_mut()
@@ -144,4 +150,233 @@ fn legacy_placement_preserves_existing_bounds_and_portals() {
     let first = c.clone();
     assert_eq!(prepare(&mut c, area, 144), other);
     assert_eq!(first, c);
+}
+
+pub fn group_accent_color(key: Option<&str>) -> Option<(u8, u8, u8)> {
+    Some(match key? {
+        "blue" => (0, 120, 212),
+        "green" => (16, 153, 98),
+        "amber" => (230, 151, 24),
+        "coral" => (234, 93, 87),
+        "purple" => (135, 100, 219),
+        "cyan" => (0, 167, 190),
+        _ => return None,
+    })
+}
+
+pub fn move_to_group(c: &mut Config, target: usize, paths: &[String]) -> bool {
+    if target >= c.groups.len() {
+        return false;
+    }
+    let mut pending: HashSet<_> = paths
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| key(p))
+        .collect();
+    let mut changed = false;
+    for (i, g) in c.groups.iter_mut().enumerate() {
+        let before = g.paths.len();
+        let mut seen = HashSet::new();
+        g.paths
+            .retain(|p| !pending.contains(&key(p)) || (i == target && seen.insert(key(p))));
+        changed |= before != g.paths.len();
+    }
+    let dest = &mut c.groups[target].paths;
+    for p in dest.iter() {
+        pending.remove(&key(p));
+    }
+    for p in paths {
+        if pending.remove(&key(p)) {
+            dest.push(p.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn label(item: &ItemEntry) -> &str {
+    if item.name.is_empty() {
+        item.path.rsplit(['/', '\\']).next().unwrap_or_default()
+    } else {
+        &item.name
+    }
+}
+// 只改写本组占用的槽位，保留其它组和自定义图标。
+fn edit_order(c: &mut Config, id: usize, edit: impl FnOnce(&mut Vec<ItemEntry>)) {
+    let fallback = fallback_index(c).unwrap_or(usize::MAX);
+    let slots: Vec<_> = c
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| destination(c, fallback, label(e), &e.path) == id)
+        .map(|(i, _)| i)
+        .collect();
+    let mut rows = slots.iter().map(|&i| c.items[i].clone()).collect();
+    edit(&mut rows);
+    for (i, row) in slots.into_iter().zip(rows) {
+        c.items[i] = row;
+    }
+}
+
+pub fn reorder_in_group(c: &mut Config, id: usize, paths: &[String], target_path: &str) -> bool {
+    if id >= c.groups.len() {
+        return false;
+    }
+    let moved: HashSet<_> = paths.iter().map(|p| key(p)).collect();
+    let target = key(target_path);
+    if moved.contains(&target) {
+        return false;
+    }
+    let mut changed = false;
+    edit_order(c, id, |rows| {
+        let (block, mut rest): (Vec<_>, Vec<_>) = rows
+            .iter()
+            .cloned()
+            .partition(|e| moved.contains(&key(&e.path)));
+        if let Some(pos) = rest.iter().position(|e| key(&e.path) == target) {
+            rest.splice(pos..pos, block);
+            changed = rest != *rows;
+            *rows = rest;
+        }
+    });
+    changed
+}
+
+pub fn sort_group_items(c: &mut Config, id: usize, mode: SortMode) -> bool {
+    if id >= c.groups.len() {
+        return false;
+    }
+    let usage: HashMap<_, _> = c.usage.iter().map(|(p, u)| (key(p), *u)).collect();
+    let mut changed = false;
+    edit_order(c, id, |rows| {
+        let mut items: Vec<_> = rows
+            .iter()
+            .map(|e| {
+                let u = usage.get(&key(&e.path)).copied().unwrap_or_default();
+                Item {
+                    name: label(e),
+                    path: &e.path,
+                    count: u.count,
+                    last_used: u.last_used,
+                    is_folder: false,
+                }
+            })
+            .collect();
+        sort_items(&mut items, mode);
+        let rank: HashMap<_, _> = items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.path.to_owned(), i))
+            .collect();
+        changed = rows.iter().zip(items).any(|(a, b)| a.path != b.path);
+        rows.sort_by_key(|e| rank[&e.path]);
+    });
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Config {
+        let mut c = Config {
+            groups: vec![new_group("其它".into()), new_group("固定".into())],
+            ..Default::default()
+        };
+        c.groups[1].paths.push("X".into());
+        for p in ["z.a", "x", "a.c", "b.b"] {
+            c.items.push(ItemEntry {
+                path: p.into(),
+                name: String::new(),
+                icon: Some(p.into()),
+            });
+        }
+        c
+    }
+    fn order(c: &Config) -> Vec<&str> {
+        c.items.iter().map(|e| e.icon.as_deref().unwrap()).collect()
+    }
+    #[test]
+    fn reorder_in_group_preserves_slots() {
+        let mut c = sample();
+        assert!(reorder_in_group(
+            &mut c,
+            0,
+            &["B.b".into(), "a.c".into()],
+            "Z.a"
+        ));
+        assert_eq!(order(&c), ["a.c", "x", "b.b", "z.a"]);
+        for t in ["a.c", "x", "missing"] {
+            assert!(!reorder_in_group(&mut c, 0, &["a.c".into()], t));
+        }
+    }
+    #[test]
+    fn move_to_group_unique() {
+        let mut c = sample();
+        let paths = ["x".into(), "X".into(), "z.a".into()];
+        assert!(move_to_group(&mut c, 0, &paths));
+        assert!(c.groups[1].paths.is_empty());
+        assert_eq!(c.groups[0].paths, ["x", "z.a"]);
+        assert!(!move_to_group(&mut c, 0, &paths));
+        assert!(!move_to_group(&mut c, 8, &paths));
+    }
+    #[test]
+    fn sort_group_items_modes() {
+        let mut c = sample();
+        assert!(sort_group_items(&mut c, 0, SortMode::Name));
+        assert_eq!(order(&c), ["a.c", "x", "b.b", "z.a"]);
+        assert!(sort_group_items(&mut c, 0, SortMode::Extension));
+        assert_eq!(order(&c), ["z.a", "x", "b.b", "a.c"]);
+        for (p, count, last_used) in [("Z.a", 1, 9), ("a.c", 2, 3), ("b.b", 2, 4)] {
+            c.usage.insert(p.into(), UsageEntry { count, last_used });
+        }
+        assert!(sort_group_items(&mut c, 0, SortMode::Usage));
+        assert_eq!(order(&c), ["b.b", "x", "a.c", "z.a"]);
+        assert!(!sort_group_items(&mut c, 0, SortMode::Usage));
+    }
+    #[test]
+    fn group_accent_color_palette() {
+        let colors: HashSet<_> = ["blue", "green", "amber", "coral", "purple", "cyan"]
+            .into_iter()
+            .filter_map(|k| group_accent_color(Some(k)))
+            .collect();
+        assert_eq!(colors.len(), 6);
+        assert_eq!(group_accent_color(None), None);
+        assert_eq!(group_accent_color(Some("unknown")), None);
+    }
+}
+
+#[test]
+fn renamed_fallback_and_rule_membership() {
+    let mut c = Config::default();
+    let mut other = new_group("未分类".into());
+    other.fallback = true;
+    other.paths.push("会议.pdf".into());
+    let mut docs = new_group("文档".into());
+    docs.rules.push(".pdf".into());
+    c.groups = vec![docs, other];
+    for path in ["b.pdf", "会议.pdf", "a.pdf"] {
+        c.items.push(ItemEntry {
+            path: path.into(),
+            name: String::new(),
+            icon: None,
+        });
+    }
+    let mut c: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(
+        prepare(
+            &mut c,
+            RectI {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720
+            },
+            96
+        ),
+        1
+    );
+    assert_eq!(c.groups.len(), 2);
+    assert!(reorder_in_group(&mut c, 0, &["a.pdf".into()], "b.pdf"));
+    assert_eq!(c.items[1].path, "会议.pdf");
+    assert!(!reorder_in_group(&mut c, 0, &["会议.pdf".into()], "a.pdf"));
 }

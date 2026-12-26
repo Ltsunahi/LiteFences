@@ -79,6 +79,7 @@ pub struct FenceRenderState<'a> {
     pub hovered_tile: Option<usize>,
     pub selected_tiles: &'a [usize],
     pub rolled_up: bool,
+    pub insertion: Option<usize>,
     pub drop_active: bool,
     pub is_portal: bool,
     pub can_go_up: bool,
@@ -361,6 +362,21 @@ impl FenceSurface {
                 dc.PushAxisAlignedClip(&bounds(layout.viewport), D2D1_ANTIALIAS_MODE_ALIASED);
                 for (i, (tile, item)) in visible() {
                     let r = bounds(*tile);
+                    if state.insertion == Some(i) {
+                        let left = r.left.round();
+                        dc.FillRoundedRectangle(
+                            &round(
+                                rect(
+                                    left,
+                                    r.top + 4. * d,
+                                    left + (3. * d).round(),
+                                    r.bottom - 4. * d,
+                                ),
+                                1.5 * d,
+                            ),
+                            ink(accent),
+                        );
+                    }
                     let selected = state.selected_tiles.contains(&i);
                     if selected || state.hovered_tile == Some(i) {
                         let pill = round(r, 6. * d);

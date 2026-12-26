@@ -39,6 +39,7 @@ pub struct FenceItem {
     pub is_offline: bool,
 }
 pub struct FenceSpec {
+    pub is_default: bool,
     pub id: usize,
     pub title: String,
     pub is_portal: bool,
@@ -52,6 +53,21 @@ pub struct FenceSpec {
 }
 #[derive(Debug)]
 pub enum FenceEvent {
+    ReorderItems {
+        id: usize,
+        paths: Vec<String>,
+        target_path: String,
+    },
+    MoveItemsToPoint {
+        from_id: usize,
+        paths: Vec<String>,
+        screen_x: i32,
+        screen_y: i32,
+    },
+    Rename(usize),
+    Rules(usize),
+    Accent(usize, Option<&'static str>),
+    Sort(usize, usize),
     Geometry {
         id: usize,
         bounds: FenceBounds,
@@ -75,7 +91,15 @@ struct Animation {
     from: i32,
     to: i32,
 }
+struct TilePress {
+    start: POINT,
+    active: bool,
+    collapse_to: Option<usize>,
+}
 struct State {
+    press: Option<TilePress>,
+    insertion: Option<usize>,
+    highlighted: bool,
     spec: FenceSpec,
     expanded_height: i32,
     dpi: u32,
@@ -239,6 +263,9 @@ impl FenceWindow {
             hovered_tile: None,
             selected_tiles: vec![],
             drop_active: false,
+            press: None,
+            insertion: None,
+            highlighted: false,
             drag: None,
             resizing: false,
             animation: None,
@@ -324,15 +351,20 @@ impl FenceWindow {
             }
         }
     }
-    pub fn set_items(&self, title: String, items: Vec<FenceItem>, can_go_up: bool) {
+    pub fn set_items(&self, spec: FenceSpec) {
+        self.inner.end_press();
         let mut s = self.inner.state.borrow_mut();
-        s.spec.title = title;
-        s.spec.items = items;
-        s.spec.can_go_up = can_go_up;
+        if spec.is_portal && s.spec.title != spec.title {
+            s.scroll_y = 0;
+            s.scroll_goal = 0;
+        }
+        s.spec.title = spec.title;
+        s.spec.items = spec.items;
+        s.spec.can_go_up = spec.can_go_up;
+        s.spec.accent_override = spec.accent_override;
+        s.spec.is_default = spec.is_default;
         s.selected_tiles.clear();
         s.hovered_tile = None;
-        s.scroll_y = 0;
-        s.scroll_goal = 0;
         s.layout();
         drop(s);
         if let Ok(mut surface) = self.inner.surface.try_borrow_mut() {
@@ -424,7 +456,8 @@ impl Runtime {
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
             rolled_up: s.spec.rolled_up && s.animation.is_none(),
-            drop_active: s.drop_active,
+            drop_active: s.drop_active || s.highlighted,
+            insertion: s.insertion,
             is_portal: s.spec.is_portal,
             can_go_up: s.spec.can_go_up,
             dpi: s.dpi,
@@ -512,6 +545,104 @@ impl Runtime {
             self.persist();
         }
     }
+    fn tile_motion(&self, x: i32, y: i32, release: bool) {
+        let mut point = POINT { x, y };
+        // SAFETY: 消息坐标来自当前客户区，命中测试使用真实窗口层级。
+        let hit = unsafe {
+            if !ClientToScreen(self.hwnd, &mut point).as_bool() {
+                return;
+            }
+            WindowFromPoint(point)
+        };
+        let mut s = self.state.borrow_mut();
+        let Some(press) = s.press.as_mut() else {
+            return;
+        };
+        // SAFETY: 仅读取系统拖动阈值。
+        let (dx, dy) = unsafe {
+            (
+                GetSystemMetrics(SM_CXDRAG).max(5),
+                GetSystemMetrics(SM_CYDRAG).max(5),
+            )
+        };
+        press.active |= (x - press.start.x).abs() > dx || (y - press.start.y).abs() > dy;
+        if !press.active {
+            if release && let Some(i) = press.collapse_to {
+                s.selected_tiles = vec![i];
+            }
+            return;
+        }
+        let id = s.spec.id;
+        let insertion = match s.layout.hit_test(x, y) {
+            HitTarget::Tile(i) if hit == self.hwnd && !s.selected_tiles.contains(&i) => Some(i),
+            _ => None,
+        };
+        s.insertion = insertion;
+        s.hovered_tile = None;
+        let sibling = WINDOWS
+            .with_borrow(|all| all.get(&(hit.0 as isize)).and_then(Weak::upgrade))
+            .is_some_and(|rt| rt.hwnd != self.hwnd && !rt.state.borrow().spec.is_portal);
+        let event = if release {
+            let paths = s
+                .spec
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| s.selected_tiles.contains(i))
+                .map(|(_, e)| e.path.to_string_lossy().into_owned())
+                .collect();
+            if sibling {
+                Some(FenceEvent::MoveItemsToPoint {
+                    from_id: id,
+                    paths,
+                    screen_x: point.x,
+                    screen_y: point.y,
+                })
+            } else {
+                insertion.map(|i| FenceEvent::ReorderItems {
+                    id,
+                    paths,
+                    target_path: s.spec.items[i].path.to_string_lossy().into_owned(),
+                })
+            }
+        } else {
+            None
+        };
+        drop(s);
+        Self::highlight((sibling && !release).then_some(hit));
+        self.invalidate();
+        if let Some(e) = event {
+            (self.emit)(e);
+        }
+    }
+    fn highlight(target: Option<HWND>) {
+        WINDOWS.with_borrow(|all| {
+            for rt in all.values().filter_map(Weak::upgrade) {
+                let mut s = rt.state.borrow_mut();
+                let active = target == Some(rt.hwnd);
+                if s.highlighted != active {
+                    s.highlighted = active;
+                    rt.invalidate();
+                }
+            }
+        });
+    }
+    fn end_press(&self) {
+        let mut s = self.state.borrow_mut();
+        if s.press.take().is_none() {
+            return;
+        }
+        s.insertion = None;
+        drop(s);
+        Self::highlight(None);
+        self.invalidate();
+        // SAFETY: 只释放本窗口仍然持有的鼠标捕获。
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
     fn mouse_move(&self, x: i32, y: i32) {
         // SAFETY: 跟踪结构只在本次调用期间使用。
         unsafe {
@@ -523,6 +654,11 @@ impl Runtime {
             });
         }
         let mut s = self.state.borrow_mut();
+        if s.press.is_some() {
+            drop(s);
+            self.tile_motion(x, y, false);
+            return;
+        }
         let Some(offset) = s.drag else {
             let tile = match s.layout.hit_test(x, y) {
                 HitTarget::Tile(i) => Some(i),
@@ -607,13 +743,29 @@ impl Runtime {
             }
             HitTarget::Tile(i) => {
                 // SAFETY: 查询当前输入队列中的 Ctrl 状态。
-                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
-                    s.selected_tiles.clear();
-                }
-                if let Some(k) = s.selected_tiles.iter().position(|&v| v == i) {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let selected = s.selected_tiles.iter().position(|&v| v == i);
+                if ctrl && let Some(k) = selected {
                     s.selected_tiles.remove(k);
                 } else {
-                    s.selected_tiles.push(i);
+                    if selected.is_none() || s.spec.is_portal {
+                        if !ctrl {
+                            s.selected_tiles.clear();
+                        }
+                        s.selected_tiles.push(i);
+                    }
+                    if !s.spec.is_portal {
+                        s.press = Some(TilePress {
+                            start: POINT { x, y },
+                            active: false,
+                            collapse_to: (!ctrl).then_some(i),
+                        });
+                        drop(s);
+                        // SAFETY: 按下时捕获以跟踪跨窗移动，越过阈值后才启动拖放。
+                        unsafe {
+                            SetCapture(self.hwnd);
+                        }
+                    }
                 }
                 self.invalidate();
             }
@@ -649,6 +801,7 @@ impl Runtime {
             HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
             _ => None,
         };
+        let rules = !portal && !s.spec.is_default;
         let fold = if s.spec.rolled_up { "展开" } else { "折叠" };
         let dark = s.palette.is_dark;
         drop(s);
@@ -663,7 +816,7 @@ impl Runtime {
                 "从分组移除",
             ]
         } else {
-            &[fold, "刷新", "删除分组"]
+            &[fold, "重命名分组…"]
         };
         let mut point = POINT { x, y };
         // SAFETY: 弹出菜单独立拥有，模态循环期间不持有状态借用。
@@ -678,6 +831,48 @@ impl Runtime {
                 }
                 let wide = to_wide(label);
                 let _ = AppendMenuW(menu, MF_STRING, i + 1, windows::core::PCWSTR(wide.as_ptr()));
+            }
+            if item.is_none() {
+                let sorts = if portal {
+                    ["文件夹优先", "名称", "修改时间"]
+                } else {
+                    ["名称", "扩展名", "最常用"]
+                };
+                for (title, base, entries) in [
+                    (
+                        "强调色",
+                        10,
+                        &["无", "蓝色", "绿色", "琥珀色", "珊瑚色", "紫色", "青色"][..],
+                    ),
+                    ("排序方式", 20, &sorts[..]),
+                ] {
+                    if let Ok(sub) = CreatePopupMenu() {
+                        for (i, label) in entries.iter().enumerate() {
+                            let _ = AppendMenuW(
+                                sub,
+                                MF_STRING,
+                                base + i,
+                                windows::core::PCWSTR(to_wide(label).as_ptr()),
+                            );
+                        }
+                        if AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            sub.0 as usize,
+                            windows::core::PCWSTR(to_wide(title).as_ptr()),
+                        )
+                        .is_err()
+                        {
+                            let _ = DestroyMenu(sub);
+                        }
+                    }
+                }
+                if rules {
+                    let _ = AppendMenuW(menu, MF_STRING, 3, w!("自动归组规则…"));
+                }
+                let _ = AppendMenuW(menu, MF_STRING, 4, w!("刷新"));
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                let _ = AppendMenuW(menu, MF_STRING, 5, w!("删除分组"));
             }
             let result = TrackPopupMenuEx(
                 menu,
@@ -706,8 +901,23 @@ impl Runtime {
         } else {
             match cmd {
                 1 => self.toggle(),
-                2 => (self.emit)(FenceEvent::Refresh(id)),
-                3 => (self.emit)(FenceEvent::Delete(id)),
+                2 => (self.emit)(FenceEvent::Rename(id)),
+                3 => (self.emit)(FenceEvent::Rules(id)),
+                4 => (self.emit)(FenceEvent::Refresh(id)),
+                5 => (self.emit)(FenceEvent::Delete(id)),
+                10..=16 => (self.emit)(FenceEvent::Accent(
+                    id,
+                    [
+                        None,
+                        Some("blue"),
+                        Some("green"),
+                        Some("amber"),
+                        Some("coral"),
+                        Some("purple"),
+                        Some("cyan"),
+                    ][(cmd - 10) as usize],
+                )),
+                20..=22 => (self.emit)(FenceEvent::Sort(id, (cmd - 20) as usize)),
                 _ => {}
             }
         }
@@ -768,6 +978,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             drop(s);
             return default();
+        }
+        // 仅在用户主动点击时接收键盘输入，显示和刷新仍不抢焦点。
+        WM_MOUSEACTIVATE if (l.0 >> 16) as u32 == WM_LBUTTONDOWN => {
+            return LRESULT(MA_ACTIVATE as isize);
         }
         WM_NCHITTEST => return rt.hit(POINT { x, y }),
         WM_GETMINMAXINFO => {
@@ -848,7 +1062,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             rt.invalidate();
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => rt.click(x, y, msg == WM_LBUTTONDBLCLK),
+        WM_CANCELMODE => {
+            rt.end_press();
+            return default();
+        }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            if rt.state.borrow().press.is_some() {
+                if msg == WM_LBUTTONUP {
+                    rt.tile_motion(x, y, true);
+                }
+                rt.end_press();
+            }
             let dragging = rt.state.borrow_mut().drag.take().is_some();
             if dragging {
                 if msg == WM_LBUTTONUP {

@@ -96,6 +96,10 @@ pub const ICONS: usize = 4;
 pub const START: usize = 5;
 pub const CONFIG: usize = 6;
 pub const QUIT: usize = 7;
+pub const PORTAL: usize = 40;
+pub const ARRANGE: usize = 41;
+pub const UNDO: usize = 42;
+pub const REDO: usize = 43;
 pub const MATERIALS: [BackdropStyle; 3] = [
     BackdropStyle::Acrylic,
     BackdropStyle::Mica,
@@ -131,7 +135,14 @@ fn submenu(parent: HMENU, label: &str, base: usize, labels: [&str; 3], selected:
         }
     }
 }
-pub(crate) fn menu(hwnd: HWND, s: &SettingsSection, hidden: bool, icons: bool) -> usize {
+pub(crate) fn menu(
+    hwnd: HWND,
+    s: &SettingsSection,
+    hidden: bool,
+    icons: bool,
+    undo: bool,
+    redo: bool,
+) -> usize {
     theme::enable_native_dark_menus(theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark);
     // SAFETY: 在控制器线程创建菜单，返回命令后释放整棵菜单。
     unsafe {
@@ -150,6 +161,17 @@ pub(crate) fn menu(hwnd: HWND, s: &SettingsSection, hidden: bool, icons: bool) -
             false,
         );
         item(m, NEW, "新建分组", false);
+        item(m, PORTAL, "添加文件夹入口…", false);
+        item(m, ARRANGE, "自动排列分组", false);
+        for (id, label, enabled) in [(UNDO, "撤销\tCtrl+Z", undo), (REDO, "重做\tCtrl+Y", redo)]
+        {
+            AppendMenuW(
+                m,
+                if enabled { MF_STRING } else { MF_GRAYED },
+                id,
+                to_wide(label).as_ptr(),
+            );
+        }
         item(m, REFRESH, "刷新桌面", false);
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         submenu(

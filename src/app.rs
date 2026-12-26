@@ -2,7 +2,8 @@
 use crate::{
     model::{config::*, groups, layout, undo::UndoStack},
     win32::{
-        d2d::D2dShared, desktop_host as host, fence_window::*, hooks, shell, theme, to_wide, tray,
+        d2d::D2dShared, desktop_host as host, dialog, fence_window::*, hooks, shell, theme,
+        to_wide, tray,
     },
 };
 use std::{
@@ -42,6 +43,7 @@ pub fn log(message: &str) {
 }
 enum Action {
     Fence(usize, FenceEvent),
+    History(bool),
     Toggle,
     Check(i32, i32),
     Menu,
@@ -175,6 +177,8 @@ impl App {
                 }),
         );
         entries.sort_by_key(|e| names.get(&path_key(&e.path)).map_or(usize::MAX, |v| v.0));
+        let mut discovered = vec![];
+        let mut unnamed = vec![];
         for e in entries {
             let k = path_key(&e.path);
             if !seen.insert(k.clone()) {
@@ -185,6 +189,17 @@ impl App {
                 .filter(|v| !v.1.is_empty())
                 .map_or(e.display_name, |v| v.1.clone());
             let i = groups::destination(c, fallback, &label, &e.path.to_string_lossy());
+            if let Some(&(index, name)) = names.get(&k) {
+                if name.is_empty() {
+                    unnamed.push((index, label.clone()));
+                }
+            } else {
+                discovered.push(ItemEntry {
+                    path: e.path.to_string_lossy().into_owned(),
+                    name: label.clone(),
+                    icon: None,
+                });
+            }
             result[i].push(FenceItem {
                 is_offline: !self.desktop.contains(&k) && !e.path.exists(),
                 path: e.path,
@@ -192,6 +207,10 @@ impl App {
                 is_dir: e.is_dir,
             });
         }
+        for (i, name) in unnamed {
+            self.config.items[i].name = name;
+        }
+        self.config.items.extend(discovered);
         result
     }
     fn refresh(&mut self) -> io::Result<()> {
@@ -249,11 +268,13 @@ impl App {
         items: Vec<FenceItem>,
         can_go_up: bool,
     ) -> io::Result<()> {
-        if let Some(win) = self.windows.borrow().get(id) {
-            win.set_items(title, items, can_go_up);
-            return Ok(());
-        }
+        let color = if let Some(group) = self.config.groups.get(id) {
+            &group.color
+        } else {
+            &self.config.portals[id - self.config.groups.len()].color
+        };
         let spec = FenceSpec {
+            is_default: groups::fallback_index(&self.config) == Some(id),
             id,
             title,
             bounds: bounds.ok_or_else(|| io::Error::other("没有可用桌面工作区"))?,
@@ -261,9 +282,14 @@ impl App {
             items,
             can_go_up,
             is_portal: id >= self.config.groups.len(),
-            accent_override: None,
+            accent_override: groups::group_accent_color(color.as_deref())
+                .map(|(r, g, b)| theme::ColorRgba::rgb(r, g, b)),
             settings: self.config.settings.clone(),
         };
+        if let Some(win) = self.windows.borrow().get(id) {
+            win.set_items(spec);
+            return Ok(());
+        }
         let siblings = Rc::downgrade(&self.windows);
         let generation = self.generation;
         let hwnd = self.hwnd;
@@ -299,8 +325,22 @@ impl App {
     fn rebuild(&mut self) -> io::Result<()> {
         self.generation += 1;
         let old = self.windows.take();
+        // SAFETY: 记录当前线程的焦点，重建后让连续撤销和重做仍能收到按键。
+        let focus = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+        let focused = old.iter().position(|w| w.hwnd().0 == focus);
         drop(old);
         self.refresh()?;
+        if let Some(index) = focused
+            && !self.hidden
+        {
+            let windows = self.windows.borrow();
+            if let Some(win) = windows.get(index).or_else(|| windows.first()) {
+                // SAFETY: 仅为之前有焦点的分组恢复输入。
+                unsafe {
+                    SetForegroundWindow(win.hwnd().0);
+                }
+            }
+        }
         self.save();
         Ok(())
     }
@@ -320,10 +360,142 @@ impl App {
         }
         tray::update(self.hwnd, self.hidden);
     }
+    fn history(&mut self, redo: bool) -> io::Result<()> {
+        let usage = std::mem::take(&mut self.config.usage);
+        let settings = self.config.settings.clone();
+        let changed = if redo {
+            self.undo.redo(&mut self.config)
+        } else {
+            self.undo.undo(&mut self.config)
+        };
+        self.config.usage = usage;
+        self.config.settings = settings;
+        if changed {
+            self.dirs = self
+                .config
+                .portals
+                .iter()
+                .map(|p| PathBuf::from(&p.dir))
+                .collect();
+            self.rebuild()?;
+        }
+        Ok(())
+    }
+    fn edit(&mut self, change: impl FnOnce(&mut Config)) -> io::Result<()> {
+        let before = self.config.clone();
+        change(&mut self.config);
+        if before != self.config {
+            self.undo.push(before);
+            self.refresh()?;
+            self.save();
+        }
+        Ok(())
+    }
     fn event(&mut self, event: FenceEvent) -> io::Result<()> {
         use FenceEvent::*;
         let n = self.config.groups.len();
         match event {
+            ReorderItems {
+                id,
+                paths,
+                target_path,
+            } => self.edit(|c| {
+                groups::reorder_in_group(c, id, &paths, &target_path);
+            })?,
+            MoveItemsToPoint {
+                from_id,
+                paths,
+                screen_x,
+                screen_y,
+            } => {
+                // SAFETY: 屏幕坐标命中最上方的真实窗口，排除入口和外部窗口。
+                let hit = unsafe {
+                    WindowFromPoint(POINT {
+                        x: screen_x,
+                        y: screen_y,
+                    })
+                };
+                let target = self
+                    .windows
+                    .borrow()
+                    .iter()
+                    .take(n)
+                    .position(|w| w.hwnd().0 == hit);
+                if let Some(id) = target
+                    && id != from_id
+                    && from_id < n
+                {
+                    self.edit(|c| {
+                        groups::move_to_group(c, id, &paths);
+                    })?;
+                }
+            }
+            Rename(id) | Rules(id) => {
+                let rules = matches!(event, Rules(_));
+                let default = groups::fallback_index(&self.config) == Some(id);
+                let (title, prompt, initial) = if rules {
+                    if default || id >= n {
+                        return Ok(());
+                    }
+                    (
+                        "自动归组规则",
+                        "扩展名或关键词，用逗号分隔（如 .pdf, 会议）",
+                        self.config.groups[id].rules.join(", "),
+                    )
+                } else {
+                    (
+                        "重命名分组",
+                        "输入新名称",
+                        if id < n {
+                            self.config.groups[id].name.clone()
+                        } else {
+                            self.config.portals[id - n].name.clone()
+                        },
+                    )
+                };
+                let settings = &self.config.settings;
+                let dark =
+                    theme::resolve_palette(settings.theme_mode, settings.fence_opacity).is_dark;
+                let owner = self.windows.borrow()[id].hwnd();
+                if let Some(value) = dialog::prompt_text(owner, title, prompt, &initial, dark) {
+                    let name = value.trim();
+                    self.edit(|c| {
+                        if rules {
+                            c.groups[id].rules = name
+                                .split([',', '，', ';', '；'])
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(String::from)
+                                .collect();
+                        } else if !name.is_empty() {
+                            if id >= n {
+                                c.portals[id - n].name = name.into();
+                            } else if c.groups[id].name != name
+                                && !c.groups.iter().any(|g| g.name == name)
+                            {
+                                c.groups[id].fallback = default;
+                                c.groups[id].name = name.into();
+                            }
+                        }
+                    })?;
+                }
+            }
+            Accent(id, key) => self.edit(|c| {
+                let color = key.map(String::from);
+                if id < n {
+                    c.groups[id].color = color
+                } else {
+                    c.portals[id - n].color = color
+                }
+            })?,
+            Sort(id, mode) => self.edit(|c| {
+                use crate::model::rules::SortMode::*;
+                if id < n {
+                    groups::sort_group_items(c, id, [Name, Extension, Usage][mode]);
+                } else {
+                    c.portals[id - n].sort = ["folder", "name", "time"][mode].into();
+                }
+            })?,
             OpenItem(p) => self.launch(p, shell::open_item),
             RunAsAdmin(p) => self.launch(p, shell::run_as_admin),
             RevealInExplorer(p) => {
@@ -340,6 +512,7 @@ impl App {
                 bounds,
                 rolled_up,
             } => {
+                let before = self.config.clone();
                 if id < n {
                     let g = &mut self.config.groups[id];
                     g.bounds = Some(bounds);
@@ -349,7 +522,10 @@ impl App {
                     p.bounds = Some(bounds);
                     p.collapsed = rolled_up;
                 }
-                self.save();
+                if before != self.config {
+                    self.undo.push(before);
+                    self.save();
+                }
             }
             RemoveItems(id, paths) if id < n => {
                 self.undo.push(self.config.clone());
@@ -420,11 +596,58 @@ impl App {
     }
     fn menu(&mut self) -> io::Result<bool> {
         let icons = self.flag.is_file();
-        let cmd = tray::menu(self.hwnd, &self.config.settings, self.hidden, icons);
+        let cmd = tray::menu(
+            self.hwnd,
+            &self.config.settings,
+            self.hidden,
+            icons,
+            self.undo.can_undo(),
+            self.undo.can_redo(),
+        );
         let s = &mut self.config.settings;
         match cmd {
             tray::TOGGLE => self.toggle_quick_hide(),
+            tray::UNDO | tray::REDO => self.history(cmd == tray::REDO)?,
+            tray::ARRANGE => {
+                let before = self.config.clone();
+                let (area, dpi) = host::primary_work_area();
+                let c = &mut self.config;
+                let positions =
+                    layout::auto_place_fences(c.groups.len() + c.portals.len(), area, dpi);
+                for (slot, bounds) in c
+                    .groups
+                    .iter_mut()
+                    .map(|g| &mut g.bounds)
+                    .chain(c.portals.iter_mut().map(|p| &mut p.bounds))
+                    .zip(positions)
+                {
+                    *slot = Some(bounds);
+                }
+                if self.config != before {
+                    self.undo.push(before);
+                    self.rebuild()?;
+                }
+            }
+            tray::PORTAL => {
+                if let Some(dir) = dialog::pick_folder(
+                    windows::Win32::Foundation::HWND(self.hwnd),
+                    "添加文件夹入口",
+                ) {
+                    self.undo.push(self.config.clone());
+                    self.config.portals.push(PortalEntry {
+                        dir: dir.to_string_lossy().into_owned(),
+                        name: file_name(&dir),
+                        sort: "folder".into(),
+                        bounds: None,
+                        collapsed: false,
+                        color: None,
+                    });
+                    self.dirs.push(dir);
+                    self.rebuild()?;
+                }
+            }
             tray::NEW => {
+                self.undo.push(self.config.clone());
                 let name = format!("新分组 {}", self.config.groups.len());
                 self.config.groups.push(groups::new_group(name));
                 self.rebuild()?;
@@ -453,6 +676,7 @@ impl App {
     }
     fn process(&mut self, a: Action) -> io::Result<bool> {
         match a {
+            Action::History(redo) => self.history(redo)?,
             Action::Menu => return self.menu(),
             Action::Quit => return Ok(false),
             Action::Fence(g, e) if g == self.generation => self.event(e)?,
@@ -542,8 +766,16 @@ pub fn run() -> io::Result<()> {
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+            if msg.message == WM_KEYDOWN
+                && matches!(msg.wParam, 0x59 | 0x5a)
+                && GetKeyState(VK_CONTROL as i32) < 0
+            {
+                queue(Action::History(msg.wParam == 0x59));
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
         while let Some(action) = QUEUE.with_borrow_mut(|q| q.pop_front()) {
             match app.process(action) {

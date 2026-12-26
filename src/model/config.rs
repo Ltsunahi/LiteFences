@@ -93,6 +93,8 @@ pub struct ItemEntry {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GroupEntry {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
@@ -110,6 +112,8 @@ pub struct GroupEntry {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PortalEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub dir: String,
     #[serde(default)]
     pub name: String,
