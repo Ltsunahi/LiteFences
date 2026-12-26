@@ -102,15 +102,17 @@ impl SearchKey {
         }
     }
     pub fn matches(&self, query: &str) -> bool {
-        let q = query.trim().to_lowercase();
+        self.matches_normalized(&query.trim().to_lowercase())
+    }
+    fn matches_normalized(&self, q: &str) -> bool {
         if let Some(ext) = q.strip_prefix('.') {
             return !ext.is_empty() && self.ext == ext;
         }
-        self.name.contains(&q)
-            || self.acronym.contains(&q)
+        self.name.contains(q)
+            || self.acronym.contains(q)
             || (!self.syllables.is_empty()
                 && q.is_ascii()
-                && (self.phonetic(&q, false) || self.phonetic(&q, true)))
+                && (self.phonetic(q, false) || self.phonetic(q, true)))
     }
     fn phonetic(&self, q: &str, initials: bool) -> bool {
         // 仅保留能延续到下一个汉字的查询前缀长度。
@@ -143,6 +145,27 @@ impl SearchKey {
         }
         false
     }
+}
+
+/// 优先精确名、前缀和子串，再按启动次数及最近使用时间排序。
+pub fn quick_matches<'a>(
+    query: &str,
+    entries: impl Iterator<Item = (&'a SearchKey, (u32, u64))>,
+) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    let mut hits: Vec<_> = entries
+        .enumerate()
+        .filter(|(_, (key, _))| key.matches_normalized(&q))
+        .map(|(i, (key, usage))| {
+            let name = &key.name;
+            (
+                Reverse((name == &q, name.starts_with(&q), name.contains(&q), usage)),
+                i,
+            )
+        })
+        .collect();
+    hits.sort_unstable();
+    hits.into_iter().take(8).map(|(_, i)| i).collect()
 }
 
 #[cfg(test)]
@@ -186,6 +209,34 @@ mod tests {
             sort_items(&mut items, mode);
             assert_eq!(items.map(|i| i.name), names);
         }
+    }
+    #[test]
+    fn ranked_search() {
+        let keys = [
+            "My App",
+            "Apple",
+            "App",
+            "App One",
+            "App Two",
+            "App Three",
+            "App Four",
+            "App Five",
+            "App Six",
+            "App Seven",
+        ]
+        .map(|name| SearchKey::new(name, "a.exe"));
+        let lookup = |q: &str| {
+            quick_matches(
+                q,
+                keys.iter()
+                    .enumerate()
+                    .map(|(i, k)| (k, (if i == 0 { 9 } else { 1 }, i as u64))),
+            )
+        };
+        assert_eq!(lookup(" APP "), [2, 9, 8, 7, 6, 5, 4, 3]);
+        assert_eq!(lookup(".EXE"), [0, 9, 8, 7, 6, 5, 4, 3]);
+        assert_eq!(lookup(""), lookup(".exe"));
+        assert!(lookup(".pdf").is_empty());
     }
     #[test]
     fn search() {

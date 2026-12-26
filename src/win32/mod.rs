@@ -5,9 +5,11 @@ pub mod drop_target;
 pub mod dwm;
 pub mod fence_window;
 pub mod hooks;
+pub mod quick_search;
 pub mod shell;
 pub mod theme;
 pub mod tray;
+pub mod watcher;
 
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};

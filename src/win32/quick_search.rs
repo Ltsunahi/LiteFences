@@ -1,0 +1,390 @@
+use super::{
+    d2d::{D2dShared, FenceSurface},
+    desktop_host, dwm,
+    fence_window::FenceWindow,
+    theme::{self, FluentPalette},
+    to_wide,
+};
+use crate::model::{
+    config::Config,
+    groups,
+    rules::{SearchKey, quick_matches},
+};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    io,
+    path::PathBuf,
+    ptr::{null, null_mut},
+    rc::Rc,
+};
+use windows::Win32::Foundation::HWND as NativeWindow;
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+const UPDATE: u32 = WM_APP + 5;
+thread_local! {
+    static COLORS: Cell<(u32,u32)> = const { Cell::new((0,0)) };
+}
+pub(super) struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    pub group: String,
+    key: SearchKey,
+    usage: (u32, u64),
+}
+struct Window {
+    hwnd: HWND,
+    font: HFONT,
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: 在 UI 线程先销毁使用字体的子控件。
+        unsafe {
+            DestroyWindow(self.hwnd);
+            if !self.font.is_null() {
+                DeleteObject(self.font);
+            }
+        }
+    }
+}
+pub struct QuickSearch {
+    surface: FenceSurface,
+    window: Window,
+    edit: HWND,
+    palette: FluentPalette,
+    scale: f32,
+    entries: Vec<Entry>,
+    matches: Vec<usize>,
+    selected: usize,
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND if w >> 16 == EN_CHANGE as usize => {
+            // SAFETY: 外层循环处理文本变化，避免同步重入渲染。
+            unsafe {
+                PostMessageW(hwnd, UPDATE, 0, 0);
+            }
+        }
+        WM_CTLCOLOREDIT => {
+            let (fg, bg) = COLORS.get();
+            let dc = w as HDC;
+            // SAFETY: EDIT 提供本次绘制的 DC，系统管理返回的库存刷。
+            unsafe {
+                SetTextColor(dc, fg);
+                SetBkColor(dc, bg);
+                SetDCBrushColor(dc, bg);
+                return GetStockObject(DC_BRUSH) as isize;
+            }
+        }
+        WM_ERASEBKGND => return 1,
+        WM_CLOSE | WM_ACTIVATE if msg == WM_CLOSE || w as u16 == WA_INACTIVE as u16 => {
+            // SAFETY: 仅隐藏当前浮窗，资源由外层循环释放。
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        _ => {
+            // SAFETY: 未处理消息原样转发。
+            return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+        }
+    }
+    0
+}
+impl QuickSearch {
+    pub fn show(
+        shared: Rc<D2dShared>,
+        config: &Config,
+        fences: &[FenceWindow],
+    ) -> io::Result<Self> {
+        let mut cursor = POINT::default();
+        // SAFETY: 获取鼠标所在显示器，失败时回退主屏。
+        let monitor = unsafe {
+            GetCursorPos(&mut cursor);
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        };
+        let (area, dpi) =
+            desktop_host::monitor_area(windows::Win32::Graphics::Gdi::HMONITOR(monitor))
+                .unwrap_or_else(desktop_host::primary_work_area);
+        let scale = (dpi as f32 / 96.)
+            .min(area.width as f32 / 600.)
+            .min(area.height as f32 / 460.);
+        let px = |n: f32| (n * scale).round() as i32;
+        let (width, height) = (px(600.), px(454.));
+        let palette = theme::resolve_palette(config.settings.theme_mode, 1.);
+        COLORS.set((
+            palette.text_primary.to_colorref_bgr(),
+            palette.header_tint.to_colorref_bgr(),
+        ));
+        let class = to_wide("LiteFencesQuickSearch");
+        // SAFETY: 同一进程内注册固定窗口过程，类名在创建期间有效。
+        let instance = unsafe { GetModuleHandleW(null()) };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            // SAFETY: 使用系统共享光标。
+            hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
+            ..Default::default()
+        };
+        // SAFETY: 重复注册同一类无影响，创建失败时返回系统错误。
+        let hwnd = unsafe {
+            RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+                class.as_ptr(),
+                to_wide("快速搜索").as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                area.x + (area.width - width) / 2,
+                area.y + (area.height / 3 - height / 2).max(0),
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut window = Window {
+            hwnd,
+            font: null_mut(),
+        };
+        dwm::apply_window_material(
+            NativeWindow(hwnd),
+            config.settings.backdrop,
+            palette.is_dark,
+            None,
+        );
+        // SAFETY: 子控件由父窗口管理，宽字符串只在创建期间使用。
+        let edit = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("EDIT").as_ptr(),
+                null(),
+                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+                px(54.),
+                px(19.),
+                width - px(80.),
+                px(27.),
+                hwnd,
+                null_mut(),
+                instance,
+                null(),
+            )
+        };
+        if edit.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: 字体由 Window 持有，提示文本由控件同步复制。
+        unsafe {
+            window.font = CreateFontW(
+                -px(19.),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                to_wide("Segoe UI Variable Text").as_ptr(),
+            );
+            SendMessageW(edit, WM_SETFONT, window.font as usize, 1);
+            SendMessageW(
+                edit,
+                windows::Win32::UI::Controls::EM_SETCUEBANNER,
+                1,
+                to_wide("搜索名称、拼音或扩展名").as_ptr() as isize,
+            );
+        }
+        // 合成层置于 EDIT 下方，保留原生输入法及选区绘制。
+        let surface = FenceSurface::create(
+            shared,
+            NativeWindow(hwnd),
+            width as u32,
+            height as u32,
+            false,
+        )
+        .map_err(io::Error::other)?;
+        let mut search = Self {
+            surface,
+            window,
+            edit,
+            palette,
+            scale,
+            entries: vec![],
+            matches: vec![],
+            selected: 0,
+        };
+        search.refresh(config, fences)?;
+        // SAFETY: 父子窗口均属于当前 UI 线程。
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+            SetFocus(edit);
+        }
+        Ok(search)
+    }
+    pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
+        let previous = self
+            .matches
+            .get(self.selected)
+            .map(|&i| self.entries[i].path.clone());
+        self.entries.clear();
+        self.surface.clear_icons();
+        let mut seen = HashSet::new();
+        for fence in fences {
+            let (group, items) = fence.search_items();
+            for item in items {
+                let path = item.path.to_string_lossy();
+                let id = groups::key(&path);
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                self.entries.push(Entry {
+                    usage: config
+                        .usage
+                        .get(&id)
+                        .map_or((0, 0), |u| (u.count, u.last_used)),
+                    key: SearchKey::new(&item.label, &path),
+                    name: item.label,
+                    path: item.path,
+                    group: group.clone(),
+                });
+            }
+        }
+        self.filter(previous)
+    }
+    fn filter(&mut self, previous: Option<PathBuf>) -> io::Result<()> {
+        // SAFETY: 为结尾零额外分配一个字符，控件与调用方同线程。
+        let query = unsafe {
+            let mut buf = vec![0; GetWindowTextLengthW(self.edit) as usize + 1];
+            GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32);
+            super::from_wide(&buf)
+        };
+        self.matches = quick_matches(
+            &query,
+            self.entries.iter().map(|entry| (&entry.key, entry.usage)),
+        );
+        self.selected = previous
+            .and_then(|path| {
+                self.matches
+                    .iter()
+                    .position(|&i| self.entries[i].path == path)
+            })
+            .unwrap_or(0);
+        let width = (600. * self.scale).round() as i32;
+        let height = ((70. + 48. * self.matches.len().max(1) as f32) * self.scale).round() as i32;
+        self.surface
+            .resize(width as u32, height as u32)
+            .map_err(io::Error::other)?;
+        // SAFETY: 搜索栏位置不动，列表高度随结果数量变化，不抢焦点。
+        unsafe {
+            SetWindowPos(
+                self.window.hwnd,
+                null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        self.draw()
+    }
+    fn draw(&mut self) -> io::Result<()> {
+        let rows: Vec<_> = self.matches.iter().map(|&i| &self.entries[i]).collect();
+        self.surface
+            .render_search(&rows, self.selected, self.scale, &self.palette)
+            .map_err(io::Error::other)
+    }
+    pub fn visible(&self) -> bool {
+        // SAFETY: Window 持有有效句柄。
+        unsafe { IsWindowVisible(self.window.hwnd) != 0 }
+    }
+    pub fn owns_edit(&self, msg: &MSG) -> bool {
+        msg.hwnd == self.edit
+    }
+    fn composing(&self) -> bool {
+        use windows_sys::Win32::UI::Input::Ime::*;
+        // SAFETY: 仅查询组合串长度，同线程成对获取和释放输入法上下文。
+        unsafe {
+            let context = ImmGetContext(self.edit);
+            if context.is_null() {
+                return false;
+            }
+            let active = ImmGetCompositionStringW(context, GCS_COMPSTR, null_mut(), 0) > 0;
+            ImmReleaseContext(self.edit, context);
+            active
+        }
+    }
+    pub fn handle(&mut self, msg: &MSG) -> io::Result<bool> {
+        if msg.hwnd == self.window.hwnd {
+            match msg.message {
+                UPDATE => self.filter(None)?,
+                WM_LBUTTONUP => {
+                    let y = (msg.lParam >> 16) as i16 as f32 / self.scale;
+                    if y >= 62. {
+                        let index = ((y - 62.) / 48.) as usize;
+                        if index < self.matches.len() {
+                            self.selected = index;
+                            self.accept(false);
+                        }
+                    }
+                }
+                _ => return Ok(false),
+            }
+        } else if self.owns_edit(msg) && msg.message == WM_KEYDOWN {
+            // 选词期间由原生 EDIT 处理方向键、回车和取消。
+            if self.composing() {
+                return Ok(false);
+            }
+            let n = self.matches.len();
+            match msg.wParam as u16 {
+                VK_UP | VK_DOWN if n > 0 => {
+                    self.selected = (self.selected
+                        + if msg.wParam == VK_UP as usize {
+                            n - 1
+                        } else {
+                            1
+                        })
+                        % n;
+                    self.draw()?;
+                }
+                VK_RETURN => {
+                    // SAFETY: 读取本线程消息对应的修饰键状态。
+                    self.accept(unsafe { GetKeyState(VK_CONTROL as i32) < 0 });
+                }
+                VK_ESCAPE => self.hide(),
+                _ => return Ok(false),
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+    fn hide(&self) {
+        // SAFETY: 仅隐藏本实例的窗口。
+        unsafe {
+            ShowWindow(self.window.hwnd, SW_HIDE);
+        }
+    }
+    fn accept(&self, reveal: bool) {
+        if let Some(&i) = self.matches.get(self.selected) {
+            self.hide();
+            crate::app::search_result(self.entries[i].path.clone(), reveal);
+        }
+    }
+}

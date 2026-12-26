@@ -54,10 +54,16 @@ pub struct SettingsSection {
     pub monitor: String,
     pub backdrop: BackdropStyle,
     pub theme_mode: ThemeMode,
+    #[serde(default = "default_true")]
+    pub hover_unroll: bool,
     pub double_click_hide: bool,
     pub snap_to_edges: bool,
     pub snap_distance: i32,
     pub fence_opacity: f32,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SettingsSection {
@@ -74,6 +80,7 @@ impl Default for SettingsSection {
             monitor: "cursor".into(),
             backdrop: BackdropStyle::default(),
             theme_mode: ThemeMode::default(),
+            hover_unroll: true,
             double_click_hide: true,
             snap_to_edges: true,
             snap_distance: 12,
@@ -247,6 +254,7 @@ mod tests {
         assert_eq!(c.items[0].path, r"C:\x");
         assert_eq!(c.items[0].name, "");
         assert_eq!(c.items[1].name, "Y");
+        assert!(c.settings.hover_unroll);
         assert_eq!(c.settings, SettingsSection::default());
         assert!(c.usage.is_empty());
     }
@@ -257,6 +265,8 @@ mod tests {
         assert_eq!(c.settings.backdrop, BackdropStyle::Acrylic);
         assert_eq!(c.settings.theme_mode, ThemeMode::System);
         assert!(c.settings.double_click_hide && c.settings.snap_to_edges);
+        assert!(c.settings.hover_unroll);
+        c.settings.hover_unroll = false;
         assert_eq!(c.settings.snap_distance, 12);
         assert_eq!(c.settings.fence_opacity, 0.85);
         let mut saved = serde_json::to_value(&c).unwrap();
@@ -264,6 +274,7 @@ mod tests {
         for key in [
             "backdrop",
             "theme_mode",
+            "hover_unroll",
             "double_click_hide",
             "snap_to_edges",
             "snap_distance",

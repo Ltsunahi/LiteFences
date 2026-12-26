@@ -2,8 +2,8 @@
 use crate::{
     model::{config::*, groups, layout, undo::UndoStack},
     win32::{
-        d2d::D2dShared, desktop_host as host, dialog, fence_window::*, hooks, shell, theme,
-        to_wide, tray,
+        d2d::D2dShared, desktop_host as host, dialog, fence_window::*, hooks,
+        quick_search::QuickSearch, shell, theme, to_wide, tray, watcher,
     },
 };
 use std::{
@@ -41,7 +41,13 @@ pub fn log(message: &str) {
         let _ = writeln!(f, "{message}");
     }
 }
+pub(crate) fn search_result(path: PathBuf, reveal: bool) {
+    queue(Action::Result(path, reveal));
+}
 enum Action {
+    Search,
+    Result(PathBuf, bool),
+    DesktopChanged,
     Fence(usize, FenceEvent),
     History(bool),
     Toggle,
@@ -60,6 +66,8 @@ fn queue(a: Action) {
 }
 unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::Search),
+        watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::Toggle),
         hooks::WM_APP_QUICK_HIDE => queue(Action::Toggle),
         hooks::CHECK_DESKTOP => queue(Action::Check(w as i32, l as i32)),
@@ -120,6 +128,7 @@ impl Controller {
 impl Drop for Controller {
     fn drop(&mut self) {
         tray::remove(self.0);
+        hooks::unregister_hotkey(windows::Win32::Foundation::HWND(self.0), hooks::SEARCH_ID);
         hooks::unregister_hotkey(windows::Win32::Foundation::HWND(self.0), 1);
         // SAFETY: 控制器由创建线程独占。
         unsafe {
@@ -129,6 +138,7 @@ impl Drop for Controller {
 }
 
 struct App {
+    search: Option<QuickSearch>,
     hwnd: HWND,
     config: Config,
     path: PathBuf,
@@ -213,7 +223,7 @@ impl App {
         self.config.items.extend(discovered);
         result
     }
-    fn refresh(&mut self) -> io::Result<()> {
+    fn refresh_desktop(&mut self) -> io::Result<()> {
         let (area, dpi) = host::primary_work_area();
         let fallback = groups::prepare(&mut self.config, area, dpi);
         let items = self.items(fallback);
@@ -221,6 +231,10 @@ impl App {
             let g = &self.config.groups[i];
             self.display(i, g.name.clone(), g.bounds, g.collapsed, items, false)?;
         }
+        Ok(())
+    }
+    fn refresh(&mut self) -> io::Result<()> {
+        self.refresh_desktop()?;
         for i in 0..self.dirs.len() {
             self.portal(i)?;
         }
@@ -606,6 +620,8 @@ impl App {
         );
         let s = &mut self.config.settings;
         match cmd {
+            tray::HOVER => s.hover_unroll = !s.hover_unroll,
+            tray::SEARCH => queue(Action::Search),
             tray::TOGGLE => self.toggle_quick_hide(),
             tray::UNDO | tray::REDO => self.history(cmd == tray::REDO)?,
             tray::ARRANGE => {
@@ -668,7 +684,7 @@ impl App {
             30..=32 => s.density = tray::SIZES[cmd - 30].into(),
             _ => {}
         }
-        if matches!(cmd,10..=12|20..=22|30..=32) {
+        if matches!(cmd,tray::HOVER|10..=12|20..=22|30..=32) {
             self.theme();
             self.save();
         }
@@ -676,6 +692,24 @@ impl App {
     }
     fn process(&mut self, a: Action) -> io::Result<bool> {
         match a {
+            Action::Search => {
+                self.search = None;
+                self.search = Some(QuickSearch::show(
+                    self.shared.clone(),
+                    &self.config,
+                    &self.windows.borrow(),
+                )?);
+            }
+            Action::Result(path, true) => {
+                shell::reveal_in_explorer(&path);
+            }
+            Action::Result(path, false) => self.launch(path, shell::open_item),
+            Action::DesktopChanged => {
+                self.refresh_desktop()?;
+                if let Some(search) = self.search.as_mut() {
+                    search.refresh(&self.config, &self.windows.borrow())?;
+                }
+            }
             Action::History(redo) => self.history(redo)?,
             Action::Menu => return self.menu(),
             Action::Quit => return Ok(false),
@@ -710,7 +744,11 @@ pub fn run() -> io::Result<()> {
     let config = load_from_path(&path)?;
     let controller = Controller::create()?;
     let hwnd = controller.0;
+    let _watcher = watcher::DesktopWatcher::start(hwnd)
+        .map_err(|e| log(&format!("启动桌面监听失败 {e}")))
+        .ok();
     let mut app = App {
+        search: None,
         hwnd,
         path,
         flag: config_dir().join("icons.hidden"),
@@ -749,6 +787,9 @@ pub fn run() -> io::Result<()> {
     ) {
         log("快捷键注册失败");
     }
+    if !hooks::register_search(hwnd) {
+        log("快速搜索快捷键注册失败");
+    }
     let _hook = if s.double_click_hide {
         let hook = hooks::MouseHook::install(hwnd);
         if hook.is_none() {
@@ -760,24 +801,51 @@ pub fn run() -> io::Result<()> {
     };
     host::toggle_native_desktop_icons(false, &app.flag);
     let mut msg = MSG::default();
+    let mut pending_desktop = false;
     'pump: loop {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
         // SAFETY: 当前线程处理全部窗口，消息存储覆盖整个分派过程。
-        unsafe {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
-                break;
+        if unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } <= 0 {
+            break;
+        }
+        let mut handled = false;
+        let mut editing = false;
+        if let Some(search) = app.search.as_mut().filter(|s| s.visible()) {
+            editing = search.owns_edit(&msg);
+            match search.handle(&msg) {
+                Ok(value) => handled = value,
+                Err(e) => log(&format!("快速搜索失败 {e}")),
             }
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-            if msg.message == WM_KEYDOWN
-                && matches!(msg.wParam, 0x59 | 0x5a)
-                && GetKeyState(VK_CONTROL as i32) < 0
-            {
-                queue(Action::History(msg.wParam == 0x59));
-            } else {
+        }
+        if !editing
+            && msg.message == WM_KEYDOWN
+            && matches!(msg.wParam, 0x59 | 0x5a)
+            // SAFETY: 查询本线程当前按键状态。
+            && unsafe { GetKeyState(VK_CONTROL as i32) } < 0
+        {
+            queue(Action::History(msg.wParam == 0x59));
+        } else if !handled {
+            // SAFETY: 原样分派刚取出的消息。
+            unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+        if app.search.as_ref().is_some_and(|s| !s.visible()) {
+            app.search = None;
+        }
+        // 拖动期间推迟刷新，避免替换鼠标捕获中的图标。
+        // SAFETY: 只查询当前线程的捕获窗口。
+        let captured = unsafe { !GetCapture().is_null() };
+        if pending_desktop && !captured {
+            pending_desktop = false;
+            queue(Action::DesktopChanged);
+        }
         while let Some(action) = QUEUE.with_borrow_mut(|q| q.pop_front()) {
+            if captured && matches!(action, Action::DesktopChanged) {
+                pending_desktop = true;
+                continue;
+            }
             match app.process(action) {
                 Ok(false) => break 'pump,
                 Err(e) => log(&e.to_string()),

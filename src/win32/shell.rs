@@ -42,11 +42,15 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+pub(super) fn desktop_dirs() -> impl Iterator<Item = PathBuf> {
+    [FOLDERID_Desktop, FOLDERID_PublicDesktop]
+        .into_iter()
+        .filter_map(|id| known_folder(&id))
+}
+
 pub fn enumerate_desktop_entries() -> Vec<ShellEntry> {
     let mut seen = HashSet::new();
-    [FOLDERID_Desktop, FOLDERID_PublicDesktop]
-        .iter()
-        .filter_map(known_folder)
+    desktop_dirs()
         .flat_map(|dir| enumerate_folder_entries(&dir, usize::MAX))
         .filter(|entry| seen.insert(entry.path.to_string_lossy().to_lowercase()))
         .collect()

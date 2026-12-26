@@ -99,6 +99,9 @@ struct TilePress {
 struct State {
     press: Option<TilePress>,
     insertion: Option<usize>,
+    hover_unrolled: bool,
+    hover_timer: Option<usize>,
+    menu_active: bool,
     highlighted: bool,
     spec: FenceSpec,
     expanded_height: i32,
@@ -120,7 +123,7 @@ impl State {
     }
     fn layout(&mut self) {
         let b = self.spec.bounds;
-        let folded = self.spec.rolled_up && self.animation.is_none();
+        let folded = self.spec.rolled_up && !self.hover_unrolled && self.animation.is_none();
         self.layout = compute_fence_layout(
             b.width,
             b.height,
@@ -154,6 +157,9 @@ thread_local! {
     // 窗口过程临时升级弱引用，允许菜单或事件回调中同步销毁窗口。
     static WINDOWS:RefCell<HashMap<isize,Weak<Runtime>>>=RefCell::new(HashMap::new());
 }
+const HOVER_CHECK_TIMER: usize = 5;
+const HOVER_OPEN_TIMER: usize = 3;
+const HOVER_CLOSE_TIMER: usize = 4;
 const TIMER: usize = 1;
 const HIDE_TIMER: usize = 2;
 struct Apartment;
@@ -265,6 +271,9 @@ impl FenceWindow {
             drop_active: false,
             press: None,
             insertion: None,
+            hover_unrolled: false,
+            hover_timer: None,
+            menu_active: false,
             highlighted: false,
             drag: None,
             resizing: false,
@@ -301,6 +310,8 @@ impl FenceWindow {
                     && s.drop_active != active
                 {
                     s.drop_active = active;
+                    std::mem::drop(s);
+                    rt.hover(false);
                     rt.invalidate();
                 }
             }),
@@ -318,6 +329,10 @@ impl FenceWindow {
     }
     pub fn hwnd(&self) -> HWND {
         self.inner.hwnd
+    }
+    pub(super) fn search_items(&self) -> (String, Vec<FenceItem>) {
+        let s = self.inner.state.borrow();
+        (s.spec.title.clone(), s.spec.items.clone())
     }
     pub fn bounds(&self) -> FenceBounds {
         self.inner.state.borrow().spec.bounds
@@ -358,12 +373,25 @@ impl FenceWindow {
             s.scroll_y = 0;
             s.scroll_goal = 0;
         }
+        // 目录变化可能改变图标顺序，按路径保留仍存在的选中项。
+        let selected: std::collections::HashSet<_> = s
+            .selected_tiles
+            .iter()
+            .filter_map(|&i| s.spec.items.get(i))
+            .map(|item| &item.path)
+            .collect();
+        s.selected_tiles = spec
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| selected.contains(&item.path))
+            .map(|(i, _)| i)
+            .collect();
         s.spec.title = spec.title;
         s.spec.items = spec.items;
         s.spec.can_go_up = spec.can_go_up;
         s.spec.accent_override = spec.accent_override;
         s.spec.is_default = spec.is_default;
-        s.selected_tiles.clear();
         s.hovered_tile = None;
         s.layout();
         drop(s);
@@ -379,6 +407,7 @@ impl FenceWindow {
         s.layout();
         drop(s);
         self.inner.material();
+        self.inner.hover(false);
         self.inner.invalidate();
     }
 }
@@ -455,7 +484,7 @@ impl Runtime {
             items: &items,
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
-            rolled_up: s.spec.rolled_up && s.animation.is_none(),
+            rolled_up: s.spec.rolled_up && !s.hover_unrolled && s.animation.is_none(),
             drop_active: s.drop_active || s.highlighted,
             insertion: s.insertion,
             is_portal: s.spec.is_portal,
@@ -485,13 +514,105 @@ impl Runtime {
             self.tick(true);
         }
     }
+    fn inside(&self) -> bool {
+        let mut pt = POINT::default();
+        let mut r = RECT::default();
+        // SAFETY: 两个输出缓冲区均在本栈帧内有效。
+        unsafe {
+            IsWindowVisible(self.hwnd).as_bool()
+                && GetCursorPos(&mut pt).is_ok()
+                && GetWindowRect(self.hwnd, &mut r).is_ok()
+                && pt.x >= r.left
+                && pt.x < r.right
+                && pt.y >= r.top
+                && pt.y < r.bottom
+        }
+    }
+    fn hover(&self, entering: bool) {
+        {
+            let s = self.state.borrow();
+            if !s.spec.rolled_up && s.hover_timer.is_none() {
+                return;
+            }
+        }
+        let inside = self.inside();
+        let mut s = self.state.borrow_mut();
+        let busy = s.menu_active
+            || s.drag.is_some()
+            || s.press.is_some()
+            || s.resizing
+            || s.drop_active
+            || s.highlighted;
+        let next = if !s.spec.rolled_up || busy {
+            None
+        } else if s.hover_unrolled {
+            // 捕获和菜单循环可能吞掉离开消息，仅在临时展开时复查。
+            Some(if inside && s.spec.settings.hover_unroll {
+                HOVER_CHECK_TIMER
+            } else {
+                HOVER_CLOSE_TIMER
+            })
+        } else {
+            (entering && inside && s.spec.settings.hover_unroll && s.animation.is_none())
+                .then_some(HOVER_OPEN_TIMER)
+        };
+        if next == s.hover_timer {
+            return;
+        }
+        // SAFETY: 计时器只绑定当前窗口，不保存回调或状态指针。
+        unsafe {
+            if let Some(id) = s.hover_timer.take() {
+                let _ = KillTimer(Some(self.hwnd), id);
+            }
+            if let Some(id) = next
+                && SetTimer(
+                    Some(self.hwnd),
+                    id,
+                    match id {
+                        HOVER_OPEN_TIMER => 180,
+                        HOVER_CLOSE_TIMER => 260,
+                        _ => 100,
+                    },
+                    None,
+                ) != 0
+            {
+                s.hover_timer = next;
+            }
+        }
+    }
+    fn hover_timeout(&self, id: usize) {
+        if self.state.borrow().hover_timer != Some(id) {
+            return;
+        }
+        self.hover(true);
+        let mut s = self.state.borrow_mut();
+        if s.hover_timer != Some(id) {
+            return;
+        }
+        // SAFETY: 只停止本窗口已登记的悬停计时器。
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), id);
+        }
+        s.hover_timer = None;
+        s.hover_unrolled = id == HOVER_OPEN_TIMER;
+        drop(s);
+        self.animate();
+    }
     fn toggle(&self) {
         let mut s = self.state.borrow_mut();
         s.spec.rolled_up = !s.spec.rolled_up;
+        s.hover_unrolled = false;
+        drop(s);
+        self.hover(false);
+        self.persist();
+        self.animate();
+    }
+    fn animate(&self) {
+        let mut s = self.state.borrow_mut();
         s.animation = Some(Animation {
             start: Instant::now(),
             from: s.spec.bounds.height,
-            to: if s.spec.rolled_up {
+            to: if s.spec.rolled_up && !s.hover_unrolled {
                 s.px(36)
             } else {
                 s.expanded_height
@@ -542,7 +663,7 @@ impl Runtime {
         }
         self.invalidate();
         if done {
-            self.persist();
+            self.hover(false);
         }
     }
     fn tile_motion(&self, x: i32, y: i32, release: bool) {
@@ -622,6 +743,8 @@ impl Runtime {
                 let active = target == Some(rt.hwnd);
                 if s.highlighted != active {
                     s.highlighted = active;
+                    drop(s);
+                    rt.hover(false);
                     rt.invalidate();
                 }
             }
@@ -997,6 +1120,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_ENTERSIZEMOVE => rt.state.borrow_mut().resizing = true,
         WM_EXITSIZEMOVE => {
             rt.state.borrow_mut().resizing = false;
+            rt.hover(false);
             desktop_host::pin_to_desktop_bottom(hwnd);
             rt.persist();
         }
@@ -1015,7 +1139,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             s.dpi = dpi;
             s.animation = None;
             s.layout();
-            let height = if s.spec.rolled_up {
+            let height = if s.hover_unrolled {
+                s.expanded_height
+            } else if s.spec.rolled_up {
                 s.px(36)
             } else {
                 rect.bottom - rect.top
@@ -1056,14 +1182,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_MOUSEMOVE => rt.mouse_move(x, y),
+        WM_MOUSEMOVE => {
+            rt.mouse_move(x, y);
+            rt.hover(true);
+        }
+        WM_TIMER if w.0 == HOVER_CHECK_TIMER => rt.hover(false),
+        WM_TIMER if matches!(w.0, HOVER_OPEN_TIMER | HOVER_CLOSE_TIMER) => rt.hover_timeout(w.0),
         WM_MOUSELEAVE => {
+            rt.hover(false);
             rt.state.borrow_mut().hovered_tile = None;
             rt.invalidate();
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => rt.click(x, y, msg == WM_LBUTTONDBLCLK),
         WM_CANCELMODE => {
             rt.end_press();
+            rt.hover(false);
             return default();
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -1074,6 +1207,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 rt.end_press();
             }
             let dragging = rt.state.borrow_mut().drag.take().is_some();
+            rt.hover(false);
             if dragging {
                 if msg == WM_LBUTTONUP {
                     // SAFETY: 只释放本次标题拖动持有的捕获。
@@ -1085,7 +1219,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 rt.persist();
             }
         }
-        WM_RBUTTONUP => rt.menu(x, y),
+        WM_RBUTTONUP => {
+            rt.state.borrow_mut().menu_active = true;
+            rt.hover(false);
+            rt.menu(x, y);
+            rt.state.borrow_mut().menu_active = false;
+            rt.hover(false);
+        }
         WM_MOUSEWHEEL => {
             let mut s = rt.state.borrow_mut();
             if s.layout.max_scroll > 0 && s.animation.is_none() {

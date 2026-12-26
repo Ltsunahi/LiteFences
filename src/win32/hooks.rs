@@ -85,3 +85,13 @@ pub(crate) fn check_desktop(hwnd: HWND, x: i32, y: i32) {
         }
     }
 }
+
+pub const SEARCH_ID: i32 = 2;
+pub fn register_search(hwnd: HWND) -> bool {
+    register_hotkey(
+        windows::Win32::Foundation::HWND(hwnd),
+        SEARCH_ID,
+        MOD_CONTROL | MOD_ALT,
+        b'F' as u32,
+    )
+}

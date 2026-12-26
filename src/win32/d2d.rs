@@ -108,6 +108,15 @@ fn properties() -> D2D1_BITMAP_PROPERTIES1 {
 }
 impl FenceSurface {
     pub fn new(shared: Rc<D2dShared>, hwnd: HWND, width: u32, height: u32) -> Result<Self> {
+        Self::create(shared, hwnd, width, height, true)
+    }
+    pub(super) fn create(
+        shared: Rc<D2dShared>,
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        above_children: bool,
+    ) -> Result<Self> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width.max(1),
             Height: height.max(1),
@@ -127,7 +136,9 @@ impl FenceSurface {
         let mut surface = unsafe {
             let factory: IDXGIFactory2 = shared.dxgi.GetAdapter()?.GetParent()?;
             let chain = factory.CreateSwapChainForComposition(&shared.d3d, &desc, None)?;
-            let target = shared.composition.CreateTargetForHwnd(hwnd, true)?;
+            let target = shared
+                .composition
+                .CreateTargetForHwnd(hwnd, above_children)?;
             let visual = shared.composition.CreateVisual()?;
             visual.SetContent(&chain)?;
             target.SetRoot(&visual)?;
@@ -244,6 +255,154 @@ impl FenceSurface {
             Ok(f)
         }
     }
+    fn cache_icon(
+        &mut self,
+        path: &Path,
+        icon_loader: &mut dyn FnMut(&Path) -> Option<IconPixels>,
+    ) -> Result<()> {
+        if !self.icons.contains_key(path)
+            && let Some(icon) = icon_loader(path)
+            && (icon.width, icon.height) == (48, 48)
+            && icon.bgra_premultiplied.len() == 48 * 48 * 4
+        {
+            // SAFETY: 已检查 BGRA 长度与行距，创建时同步复制。
+            let bmp = unsafe {
+                self.dc.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: 48,
+                        height: 48,
+                    },
+                    Some(icon.bgra_premultiplied.as_ptr().cast()),
+                    192,
+                    &properties(),
+                )?
+            };
+            self.icons.insert(path.into(), bmp.cast()?);
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn render_search(
+        &mut self,
+        rows: &[&super::quick_search::Entry],
+        selected: usize,
+        d: f32,
+        p: &FluentPalette,
+    ) -> Result<()> {
+        let label = self.font(15. * d, false, false)?;
+        let badge = self.font(12. * d, true, false)?;
+        for row in rows {
+            self.cache_icon(&row.path, &mut super::shell::extract_icon_pixels)?;
+        }
+        let dc = &self.dc;
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        // SAFETY: 所有画刷及位图属于同一设备，绘制期间不退出。
+        unsafe {
+            let brush = dc.CreateSolidColorBrush(&color(p.text_primary), None)?;
+            let ink = |c| {
+                brush.SetColor(&color(c));
+                &brush
+            };
+            let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
+                dc.DrawText(
+                    &s.encode_utf16().collect::<Vec<_>>(),
+                    font,
+                    &r,
+                    ink(c),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            };
+            dc.BeginDraw();
+            dc.Clear(Some(&D2D1_COLOR_F::default()));
+
+            dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
+            dc.FillRoundedRectangle(
+                &round(rect(10. * d, 10. * d, w - 10. * d, 54. * d), 7. * d),
+                ink(p.header_tint.with_alpha(1.)),
+            );
+            dc.FillRectangle(&rect(15. * d, 52. * d, w - 15. * d, 54. * d), ink(p.accent));
+            let point = |x, y| {
+                let mut v = D2D1_ELLIPSE::default().point;
+                v.X = x;
+                v.Y = y;
+                v
+            };
+            let center = point(30. * d, 30. * d);
+            dc.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: center,
+                    radiusX: 7. * d,
+                    radiusY: 7. * d,
+                },
+                ink(p.text_secondary),
+                1.6 * d,
+                None,
+            );
+            dc.DrawLine(
+                point(35. * d, 35. * d),
+                point(41. * d, 41. * d),
+                ink(p.text_secondary),
+                1.6 * d,
+                None,
+            );
+            if rows.is_empty() {
+                text(
+                    "没有匹配项",
+                    &label,
+                    rect(24. * d, 62. * d, w, h),
+                    p.text_secondary,
+                );
+            }
+            for (i, row) in rows.iter().enumerate() {
+                let y = (62. + 48. * i as f32) * d;
+                let bottom = y + 46. * d;
+                if i == selected {
+                    dc.FillRoundedRectangle(
+                        &round(rect(9. * d, y, w - 9. * d, bottom), 6. * d),
+                        ink(p.tile_selected),
+                    );
+                    dc.FillRoundedRectangle(
+                        &round(
+                            rect(10. * d, y + 12. * d, 13. * d, bottom - 12. * d),
+                            1.5 * d,
+                        ),
+                        ink(p.accent),
+                    );
+                }
+                if let Some(bmp) = self.icons.get(&row.path) {
+                    dc.DrawBitmap(
+                        bmp,
+                        Some(&rect(23. * d, y + 7. * d, 55. * d, y + 39. * d)),
+                        1.,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    );
+                }
+                let x = w - (38. + 13. * row.group.chars().count().min(8) as f32) * d;
+                text(
+                    &row.name,
+                    &label,
+                    rect(68. * d, y, x - 12. * d, bottom),
+                    p.text_primary,
+                );
+                dc.FillRoundedRectangle(
+                    &round(rect(x, y + 11. * d, w - 21. * d, bottom - 11. * d), 6. * d),
+                    ink(p.tile_hover),
+                );
+                text(
+                    &row.group,
+                    &badge,
+                    rect(x + 8. * d, y, w - 26. * d, bottom),
+                    p.text_secondary,
+                );
+            }
+            dc.EndDraw(None, None)?;
+            self.chain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
     pub fn render(
         &mut self,
         state: &FenceRenderState<'_>,
@@ -264,28 +423,10 @@ impl FenceSurface {
                 .enumerate()
                 .filter(|(_, (r, _))| !state.rolled_up && r.intersects(layout.viewport))
         };
-        let dc = &self.dc;
         for (_, (_, item)) in visible() {
-            if !self.icons.contains_key(item.path)
-                && let Some(icon) = icon_loader(item.path)
-                && (icon.width, icon.height) == (48, 48)
-                && icon.bgra_premultiplied.len() == 48 * 48 * 4
-            {
-                // SAFETY: 已检查 BGRA 长度与行距，创建时同步复制。
-                let bmp = unsafe {
-                    dc.CreateBitmap(
-                        D2D_SIZE_U {
-                            width: 48,
-                            height: 48,
-                        },
-                        Some(icon.bgra_premultiplied.as_ptr().cast()),
-                        192,
-                        &properties(),
-                    )?
-                };
-                self.icons.insert(item.path.into(), bmp.cast()?);
-            }
+            self.cache_icon(item.path, icon_loader)?;
         }
+        let dc = &self.dc;
         let accent = state.accent_override.unwrap_or(p.accent);
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let top = layout.header.height as f32;

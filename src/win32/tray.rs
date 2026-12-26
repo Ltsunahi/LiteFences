@@ -99,6 +99,8 @@ pub const QUIT: usize = 7;
 pub const PORTAL: usize = 40;
 pub const ARRANGE: usize = 41;
 pub const UNDO: usize = 42;
+pub const SEARCH: usize = 44;
+pub const HOVER: usize = 45;
 pub const REDO: usize = 43;
 pub const MATERIALS: [BackdropStyle; 3] = [
     BackdropStyle::Acrylic,
@@ -160,6 +162,8 @@ pub(crate) fn menu(
             },
             false,
         );
+        item(m, SEARCH, "快速搜索…\tCtrl+Alt+F", false);
+        item(m, HOVER, "悬停展开", s.hover_unroll);
         item(m, NEW, "新建分组", false);
         item(m, PORTAL, "添加文件夹入口…", false);
         item(m, ARRANGE, "自动排列分组", false);

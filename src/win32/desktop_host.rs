@@ -160,7 +160,7 @@ pub fn toggle_native_desktop_icons(hide: bool, flag_path: &Path) {
     }
 }
 
-fn monitor_area(monitor: HMONITOR) -> Option<(RectI, u32)> {
+pub(super) fn monitor_area(monitor: HMONITOR) -> Option<(RectI, u32)> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
