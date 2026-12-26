@@ -1,0 +1,229 @@
+use crate::model::layout::RectI;
+use std::{fs, path::Path};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Gdi::*,
+        System::Variant::VARIANT,
+        UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::{BOOL, PCWSTR, w},
+};
+
+pub const FENCE_EX_STYLE: WINDOW_EX_STYLE =
+    WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+
+pub fn pin_to_desktop_bottom(hwnd: HWND) {
+    // SAFETY: 只调整 Z 序，不激活或改变几何位置。
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// # Safety
+/// 仅可在 WM_WINDOWPOSCHANGING 中传入该消息独占可写的 WINDOWPOS 指针。
+pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
+    // SAFETY: 消息分发期间由调用方保证 WINDOWPOS 有效。
+    if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() } {
+        pos.hwndInsertAfter = HWND_BOTTOM;
+    }
+}
+
+pub fn register_taskbar_created_message() -> u32 {
+    // SAFETY: 消息名是静态宽字符串。
+    unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+}
+
+fn shell_view() -> Option<(HWND, HWND, HWND)> {
+    // SAFETY: 只查询窗口句柄和进程号，输出指针指向局部变量。
+    unsafe {
+        let mut explorer = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut explorer));
+        if explorer == 0 {
+            return None;
+        }
+        for class in [w!("Progman"), w!("WorkerW")] {
+            let mut after = None;
+            while let Ok(root) = FindWindowExW(None, after, class, PCWSTR::null()) {
+                after = Some(root);
+                let mut pid = 0;
+                GetWindowThreadProcessId(root, Some(&mut pid));
+                if pid != explorer {
+                    continue;
+                }
+                let Ok(view) =
+                    FindWindowExW(Some(root), None, w!("SHELLDLL_DefView"), PCWSTR::null())
+                else {
+                    continue;
+                };
+                if let Ok(list) =
+                    FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null())
+                {
+                    return Some((root, view, list));
+                }
+            }
+        }
+        None
+    }
+}
+pub fn find_desktop_shell_view() -> Option<(HWND, HWND)> {
+    shell_view().map(|(_, view, list)| (view, list))
+}
+
+pub fn is_point_on_empty_desktop(screen_x: i32, screen_y: i32) -> bool {
+    let point = POINT {
+        x: screen_x,
+        y: screen_y,
+    };
+    let Some((root, view, list)) = shell_view() else {
+        return false;
+    };
+    // SAFETY: 坐标按值传入，仅比较返回的句柄。
+    let hit = unsafe { WindowFromPoint(point) };
+    if hit != list {
+        return hit == root || hit == view;
+    }
+    // 跨进程不能直接传 LVM_HITTEST 指针。只接受列表背景，排除图标子项。
+    super::with_com(|| {
+        let mut object = None;
+        let mut child = VARIANT::default();
+        // SAFETY: COM 已初始化，输出对象和 VARIANT 在本线程作用域内释放。
+        unsafe {
+            if AccessibleObjectFromPoint(point, &mut object, &mut child).is_err() {
+                return false;
+            }
+            let Some(object) = object else { return false };
+            object
+                .get_accRole(&child)
+                .ok()
+                .and_then(|role| i32::try_from(&role).ok())
+                == Some(ROLE_SYSTEM_LIST as i32)
+        }
+    })
+}
+
+fn icons_hidden(list: HWND) -> Option<bool> {
+    // SAFETY: 仅读取列表自身的可见位，避免父窗口暂时隐藏影响判断。
+    let style = unsafe { GetWindowLongW(list, GWL_STYLE) } as u32;
+    (style != 0).then_some(style & WS_VISIBLE.0 == 0)
+}
+
+/// 标记只代表本程序隐藏的图标，恢复时保留用户原有的隐藏设置。
+pub fn toggle_native_desktop_icons(hide: bool, flag_path: &Path) {
+    let Some((view, list)) = find_desktop_shell_view() else {
+        return;
+    };
+    let Some(hidden) = icons_hidden(list) else {
+        return;
+    };
+    if !hide && !flag_path.is_file() {
+        return;
+    }
+    if hide && !hidden && !flag_path.is_file() {
+        if let Some(parent) = flag_path.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
+            return;
+        }
+        // 先落盘再切换，Explorer 无响应时保留标记供下次恢复。
+        if fs::File::create_new(flag_path)
+            .and_then(|file| file.sync_all())
+            .is_err()
+        {
+            return;
+        }
+    }
+    if hidden != hide {
+        // SAFETY: 命令只带整数参数，超时后不依赖本地内存。
+        unsafe {
+            SendMessageTimeoutW(
+                view,
+                WM_COMMAND,
+                WPARAM(0x7402),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                1000,
+                None,
+            );
+        }
+    }
+    if !hide && icons_hidden(list) == Some(false) {
+        let _ = fs::remove_file(flag_path);
+    }
+}
+
+fn monitor_area(monitor: HMONITOR) -> Option<(RectI, u32)> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut x, mut y) = (96, 96);
+    // SAFETY: 已设置结构大小，DPI 输出各自指向独立的 u32。
+    unsafe {
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_err() || x == 0 {
+            x = 96
+        }
+    }
+    let r = info.rcWork;
+    Some((
+        RectI {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        },
+        x,
+    ))
+}
+
+pub fn primary_work_area() -> (RectI, u32) {
+    // SAFETY: 主显示器包含虚拟桌面原点。
+    let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    monitor_area(monitor).unwrap_or((RectI::default(), 96))
+}
+
+pub fn enumerate_monitor_work_areas() -> Vec<(RectI, u32)> {
+    unsafe extern "system" fn collect(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        if let Some(area) = monitor_area(m) {
+            // SAFETY: 枚举同步串行调用，data 指向下方独占的结果容器。
+            unsafe {
+                (&mut *(data.0 as *mut Vec<(RectI, u32)>)).push(area);
+            }
+        }
+        BOOL(1)
+    }
+    let mut areas = Vec::new();
+    // SAFETY: areas 在枚举结束前保持有效，回调不保存其指针。
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM((&raw mut areas) as isize));
+    }
+    if areas.is_empty() {
+        areas.push(primary_work_area())
+    }
+    areas
+}
+
+#[test]
+fn pin_preserves_geometry_and_flags() {
+    let mut pos = WINDOWPOS {
+        x: -100,
+        cy: 200,
+        flags: SWP_NOACTIVATE,
+        ..Default::default()
+    };
+    // SAFETY: pos 在调用期间独占可写。
+    unsafe { keep_at_bottom_in_windowposchanging(LPARAM((&raw mut pos) as isize)) }
+    assert_eq!(pos.hwndInsertAfter, HWND_BOTTOM);
+    assert_eq!((pos.x, pos.cy, pos.flags), (-100, 200, SWP_NOACTIVATE));
+}
