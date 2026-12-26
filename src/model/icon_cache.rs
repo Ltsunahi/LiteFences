@@ -1,0 +1,191 @@
+//! 小端格式：文件头、u32 条目数，每条为 u32 键长、UTF-8 键、两个 u64 和预乘 BGRA。
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, BufReader, BufWriter, Read, Write},
+    path::Path,
+};
+
+const MAGIC: &[u8; 8] = b"LFIC\x01\x00\x00\x00";
+const BYTES: usize = 48 * 48 * 4;
+const MAX_KEY: usize = 128 * 1024;
+
+struct Entry {
+    modified: u64,
+    size: u64,
+    pixels: Box<[u8; BYTES]>,
+}
+
+#[derive(Default)]
+pub struct IconCache {
+    entries: HashMap<String, Entry>,
+    dirty: bool,
+}
+
+impl IconCache {
+    pub fn load(path: &Path) -> Self {
+        Self::read(path).unwrap_or_default()
+    }
+
+    fn read(path: &Path) -> io::Result<Self> {
+        let mut file = BufReader::new(File::open(path)?);
+        let mut header = [0; 8];
+        file.read_exact(&mut header)?;
+        if &header != MAGIC {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut cache = Self::default();
+        let mut word = [0; 4];
+        file.read_exact(&mut word)?;
+        for _ in 0..u32::from_le_bytes(word) {
+            file.read_exact(&mut word)?;
+            let len = u32::from_le_bytes(word) as usize;
+            if len > MAX_KEY {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut key = vec![0; len];
+            file.read_exact(&mut key)?;
+            let key = String::from_utf8(key).map_err(|_| io::ErrorKind::InvalidData)?;
+            let mut modified = [0; 8];
+            let mut size = [0; 8];
+            file.read_exact(&mut modified)?;
+            file.read_exact(&mut size)?;
+            let mut pixels = Box::new([0; BYTES]);
+            file.read_exact(&mut *pixels)?;
+            let entry = Entry {
+                modified: u64::from_le_bytes(modified),
+                size: u64::from_le_bytes(size),
+                pixels,
+            };
+            if cache.entries.insert(key, entry).is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        if file.read(&mut word)? != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(cache)
+    }
+
+    pub fn get(&self, path_key: &str, modified_unix: u64, file_size: u64) -> Option<&[u8]> {
+        let entry = self.entries.get(path_key)?;
+        (entry.modified == modified_unix && entry.size == file_size).then_some(&entry.pixels[..])
+    }
+
+    pub fn put(&mut self, path_key: String, modified_unix: u64, file_size: u64, bgra: Vec<u8>) {
+        if path_key.len() > MAX_KEY {
+            return;
+        }
+        let Ok(pixels) = bgra.into_boxed_slice().try_into() else {
+            return;
+        };
+        self.entries.insert(
+            path_key,
+            Entry {
+                modified: modified_unix,
+                size: file_size,
+                pixels,
+            },
+        );
+        self.dirty = true;
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn prune(&mut self, keep_keys: &HashSet<String>) {
+        let before = self.entries.len();
+        self.entries.retain(|key, _| keep_keys.contains(key));
+        self.dirty |= before != self.entries.len();
+    }
+
+    pub fn save(&mut self, path: &Path) -> io::Result<()> {
+        let tmp = path.with_added_extension("tmp");
+        let mut file = BufWriter::new(File::create(&tmp)?);
+        file.write_all(MAGIC)?;
+        file.write_all(&(self.entries.len() as u32).to_le_bytes())?;
+        for (key, entry) in &self.entries {
+            file.write_all(&(key.len() as u32).to_le_bytes())?;
+            file.write_all(key.as_bytes())?;
+            file.write_all(&entry.modified.to_le_bytes())?;
+            file.write_all(&entry.size.to_le_bytes())?;
+            file.write_all(&*entry.pixels)?;
+        }
+        file.flush()?;
+        drop(file);
+        fs::rename(tmp, path)?;
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("lf-icons-{}-{name}.bin", std::process::id()))
+    }
+    fn sample() -> IconCache {
+        let mut c = IconCache::default();
+        c.put("桌面".into(), 42, 9, vec![17; BYTES]);
+        c.put("b".into(), 1, 2, vec![3; BYTES]);
+        c
+    }
+    #[test]
+    fn round_trip_and_prune() {
+        let p = path("round");
+        let mut c = sample();
+        assert!(c.is_dirty());
+        c.save(&p).unwrap();
+        assert!(!c.is_dirty());
+        let mut c = IconCache::load(&p);
+        assert_eq!(c.get("桌面", 42, 9), Some(&[17; BYTES][..]));
+        assert_eq!(c.get("b", 1, 2), Some(&[3; BYTES][..]));
+        c.prune(&HashSet::from(["桌面".into(), "b".into()]));
+        assert!(!c.is_dirty());
+        c.prune(&HashSet::from(["桌面".into()]));
+        assert!(c.is_dirty());
+        c.save(&p).unwrap();
+        let c = IconCache::load(&p);
+        assert!(c.get("桌面", 42, 9).is_some());
+        assert!(c.get("b", 1, 2).is_none());
+        fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn fingerprint() {
+        let c = sample();
+        assert!(c.get("桌面", 43, 9).is_none());
+        assert!(c.get("桌面", 42, 10).is_none());
+    }
+    #[test]
+    fn invalid_length() {
+        let mut c = IconCache::default();
+        for len in [0, BYTES - 1, BYTES + 1] {
+            c.put("x".into(), 0, 0, vec![0; len]);
+        }
+        assert!(!c.is_dirty() && c.entries.is_empty());
+    }
+    #[test]
+    fn corrupt_or_missing() {
+        let p = path("corrupt");
+        sample().save(&p).unwrap();
+        let data = fs::read(&p).unwrap();
+        assert_eq!(&data[..8], MAGIC);
+        for len in [0, 7, 11, 16, data.len() - 1] {
+            fs::write(&p, &data[..len]).unwrap();
+            assert!(IconCache::load(&p).entries.is_empty());
+        }
+        for i in [0, 4, 15, 16] {
+            let mut bad = data.clone();
+            bad[i] = 255;
+            fs::write(&p, bad).unwrap();
+            assert!(IconCache::load(&p).entries.is_empty());
+        }
+        fs::remove_file(&p).unwrap();
+        assert!(IconCache::load(&p).entries.is_empty());
+        let mut c = sample();
+        assert!(c.save(&p.join("missing")).is_err());
+        assert!(c.is_dirty());
+    }
+}

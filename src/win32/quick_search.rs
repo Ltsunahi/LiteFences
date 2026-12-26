@@ -1,7 +1,7 @@
 use super::{
-    d2d::{D2dShared, FenceSurface},
+    d2d::{D2dShared, FenceSurface, IconLoader, is_device_lost},
     desktop_host, dwm,
-    fence_window::FenceWindow,
+    fence_window::{FenceEvent, FenceWindow},
     theme::{self, FluentPalette},
     to_wide,
 };
@@ -11,7 +11,7 @@ use crate::model::{
     rules::{SearchKey, quick_matches},
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     io,
     path::PathBuf,
@@ -34,6 +34,7 @@ pub(super) struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub group: String,
+    pub is_offline: bool,
     key: SearchKey,
     usage: (u32, u64),
 }
@@ -53,7 +54,10 @@ impl Drop for Window {
     }
 }
 pub struct QuickSearch {
-    surface: FenceSurface,
+    surface: RefCell<Option<FenceSurface>>,
+    loader: IconLoader,
+    emit: Rc<dyn Fn(FenceEvent)>,
+    size: (u32, u32),
     window: Window,
     edit: HWND,
     palette: FluentPalette,
@@ -99,6 +103,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 impl QuickSearch {
     pub fn show(
         shared: Rc<D2dShared>,
+        loader: IconLoader,
+        emit: Rc<dyn Fn(FenceEvent)>,
         config: &Config,
         fences: &[FenceWindow],
     ) -> io::Result<Self> {
@@ -219,7 +225,10 @@ impl QuickSearch {
         )
         .map_err(io::Error::other)?;
         let mut search = Self {
-            surface,
+            surface: RefCell::new(Some(surface)),
+            loader,
+            emit,
+            size: (width as u32, height as u32),
             window,
             edit,
             palette,
@@ -243,7 +252,9 @@ impl QuickSearch {
             .get(self.selected)
             .map(|&i| self.entries[i].path.clone());
         self.entries.clear();
-        self.surface.clear_icons();
+        if let Some(surface) = self.surface.get_mut() {
+            surface.clear_icons();
+        }
         let mut seen = HashSet::new();
         for fence in fences {
             let (group, items) = fence.search_items();
@@ -260,6 +271,7 @@ impl QuickSearch {
                         .map_or((0, 0), |u| (u.count, u.last_used)),
                     key: SearchKey::new(&item.label, &path),
                     name: item.label,
+                    is_offline: item.is_offline,
                     path: item.path,
                     group: group.clone(),
                 });
@@ -287,9 +299,7 @@ impl QuickSearch {
             .unwrap_or(0);
         let width = (600. * self.scale).round() as i32;
         let height = ((70. + 48. * self.matches.len().max(1) as f32) * self.scale).round() as i32;
-        self.surface
-            .resize(width as u32, height as u32)
-            .map_err(io::Error::other)?;
+        self.size = (width as u32, height as u32);
         // SAFETY: 搜索栏位置不动，列表高度随结果数量变化，不抢焦点。
         unsafe {
             SetWindowPos(
@@ -304,11 +314,36 @@ impl QuickSearch {
         }
         self.draw()
     }
-    fn draw(&mut self) -> io::Result<()> {
+    pub fn recreate_surface(&self, shared: Rc<D2dShared>) -> windows::core::Result<()> {
+        self.surface.take();
+        let (w, h) = self.size;
+        let surface = FenceSurface::create(shared, NativeWindow(self.window.hwnd), w, h, false)?;
+        self.surface.replace(Some(surface));
+        self.render()
+    }
+    fn render(&self) -> windows::core::Result<()> {
+        let mut slot = self.surface.borrow_mut();
+        let Some(surface) = slot.as_mut() else {
+            return Ok(());
+        };
+        surface.resize(self.size.0, self.size.1)?;
         let rows: Vec<_> = self.matches.iter().map(|&i| &self.entries[i]).collect();
-        self.surface
-            .render_search(&rows, self.selected, self.scale, &self.palette)
-            .map_err(io::Error::other)
+        surface.render_search(
+            &rows,
+            self.selected,
+            self.scale,
+            &self.palette,
+            &self.loader,
+        )
+    }
+    fn draw(&self) -> io::Result<()> {
+        match self.render() {
+            Err(e) if is_device_lost(&e) => {
+                (self.emit)(FenceEvent::DeviceLost);
+                Ok(())
+            }
+            result => result.map_err(io::Error::other),
+        }
     }
     pub fn visible(&self) -> bool {
         // SAFETY: Window 持有有效句柄。

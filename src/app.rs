@@ -1,9 +1,13 @@
 //! 控制器只在外层消息循环处理事件，避免菜单、OLE 等嵌套消息循环重入应用状态。
 use crate::{
-    model::{config::*, groups, layout, undo::UndoStack},
+    model::{config::*, groups, icon_cache::IconCache, layout, undo::UndoStack},
     win32::{
-        d2d::D2dShared, desktop_host as host, dialog, fence_window::*, hooks,
-        quick_search::QuickSearch, shell, theme, to_wide, tray, watcher,
+        d2d::{D2dShared, IconLoader},
+        desktop_host as host, dialog,
+        fence_window::*,
+        hooks,
+        quick_search::QuickSearch,
+        shell, theme, to_wide, tray, watcher,
     },
 };
 use std::{
@@ -44,7 +48,12 @@ pub fn log(message: &str) {
 pub(crate) fn search_result(path: PathBuf, reveal: bool) {
     queue(Action::Result(path, reveal));
 }
+const SAVE_ICONS: usize = 1;
+const RETRY_DEVICE: usize = 2;
+
 enum Action {
+    SaveIcons,
+    RetryDevice,
     Search,
     Result(PathBuf, bool),
     DesktopChanged,
@@ -66,6 +75,17 @@ fn queue(a: Action) {
 }
 unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if matches!(w, SAVE_ICONS | RETRY_DEVICE) => {
+            // SAFETY: 控制器仅使用这两个一次性定时器。
+            unsafe {
+                KillTimer(hwnd, w);
+            }
+            queue(if w == SAVE_ICONS {
+                Action::SaveIcons
+            } else {
+                Action::RetryDevice
+            });
+        }
         WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::Search),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::Toggle),
@@ -139,6 +159,10 @@ impl Drop for Controller {
 
 struct App {
     search: Option<QuickSearch>,
+    cache: Rc<RefCell<IconCache>>,
+    save_pending: bool,
+    device_lost: bool,
+    retry_pending: bool,
     hwnd: HWND,
     config: Config,
     path: PathBuf,
@@ -155,6 +179,98 @@ fn path_key(p: &Path) -> String {
     groups::key(&p.to_string_lossy())
 }
 impl App {
+    fn emitter(&self) -> Rc<dyn Fn(FenceEvent)> {
+        let generation = self.generation;
+        let hwnd = self.hwnd;
+        Rc::new(move |e| {
+            queue(Action::Fence(generation, e));
+            // SAFETY: OLE 拖放可能在 GetMessage 内同步回调，唤醒外层消息循环。
+            unsafe {
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+            }
+        })
+    }
+
+    fn icon_loader(&self) -> IconLoader {
+        let cache = self.cache.clone();
+        Rc::new(move |path| {
+            let key = path_key(path);
+            let fingerprint = fs::metadata(path).ok().and_then(|meta| {
+                let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+                Some((u64::try_from(time.as_nanos()).ok()?, meta.len()))
+            });
+            if let Some((time, size)) = fingerprint
+                && let Some(pixels) = cache.borrow().get(&key, time, size)
+            {
+                return Some(shell::IconPixels {
+                    width: 48,
+                    height: 48,
+                    bgra_premultiplied: pixels.to_vec(),
+                });
+            }
+            // Shell 可能重入窗口过程，调用时不持有缓存借用。
+            let icon = shell::extract_icon_pixels(path)?;
+            if let Some((time, size)) = fingerprint
+                && (icon.width, icon.height) == (48, 48)
+            {
+                cache
+                    .borrow_mut()
+                    .put(key, time, size, icon.bgra_premultiplied.clone());
+            }
+            Some(icon)
+        })
+    }
+
+    fn save_icons(&self) {
+        let mut cache = self.cache.borrow_mut();
+        if cache.is_dirty()
+            && let Err(e) = cache.save(&self.path.with_file_name("icons.bin"))
+        {
+            log(&format!("保存图标缓存失败 {e}"));
+        }
+    }
+
+    fn recover(&mut self) -> windows::core::Result<()> {
+        let shared = Rc::new(D2dShared::new()?);
+        self.shared = shared.clone();
+        let mut failure = None;
+        for window in self.windows.borrow().iter() {
+            if let Err(e) = window.recreate_surface(shared.clone()) {
+                failure = Some(e);
+            }
+        }
+        if let Some(search) = &self.search
+            && let Err(e) = search.recreate_surface(shared)
+        {
+            failure = Some(e);
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn maintenance(&mut self) {
+        // 一轮队列中多个窗口可能同时报告同一台设备丢失。
+        if self.device_lost && !self.retry_pending {
+            self.device_lost = false;
+            match self.recover() {
+                Ok(()) => log("图形设备和窗口表面已恢复"),
+                Err(e) => {
+                    log(&format!("恢复图形设备失败，稍后重试 {e}"));
+                    // SAFETY: 控制器存活，不注册回调。
+                    self.retry_pending =
+                        unsafe { SetTimer(self.hwnd, RETRY_DEVICE, 2000, None) != 0 };
+                    self.device_lost = true;
+                }
+            }
+        }
+        if !self.save_pending && self.cache.borrow().is_dirty() {
+            // SAFETY: 合并启动和滚动期间的多次图标写入。
+            self.save_pending = unsafe { SetTimer(self.hwnd, SAVE_ICONS, 750, None) != 0 };
+            if !self.save_pending {
+                self.save_icons();
+            }
+        }
+    }
+
     fn save(&self) {
         if let Err(e) = save_to_path(&self.path, &self.config) {
             log(&format!("保存配置失败 {e}"));
@@ -305,18 +421,11 @@ impl App {
             return Ok(());
         }
         let siblings = Rc::downgrade(&self.windows);
-        let generation = self.generation;
-        let hwnd = self.hwnd;
         let win = FenceWindow::create(
             self.shared.clone(),
+            self.icon_loader(),
             spec,
-            Rc::new(move |e| {
-                queue(Action::Fence(generation, e));
-                // SAFETY: OLE 拖放可能在 GetMessage 内同步回调，唤醒外层消息循环。
-                unsafe {
-                    PostMessageW(hwnd, WM_NULL, 0, 0);
-                }
-            }),
+            self.emitter(),
             Rc::new(move |id| {
                 let Some(all) = siblings.upgrade() else {
                     return vec![];
@@ -409,6 +518,7 @@ impl App {
         use FenceEvent::*;
         let n = self.config.groups.len();
         match event {
+            DeviceLost => self.device_lost = true,
             ReorderItems {
                 id,
                 paths,
@@ -692,10 +802,17 @@ impl App {
     }
     fn process(&mut self, a: Action) -> io::Result<bool> {
         match a {
+            Action::SaveIcons => {
+                self.save_pending = false;
+                self.save_icons();
+            }
+            Action::RetryDevice => self.retry_pending = false,
             Action::Search => {
                 self.search = None;
                 self.search = Some(QuickSearch::show(
                     self.shared.clone(),
+                    self.icon_loader(),
+                    self.emitter(),
                     &self.config,
                     &self.windows.borrow(),
                 )?);
@@ -713,6 +830,8 @@ impl App {
             Action::History(redo) => self.history(redo)?,
             Action::Menu => return self.menu(),
             Action::Quit => return Ok(false),
+            // 分组重建后搜索窗仍共享同一设备，设备通知不受分组代次限制。
+            Action::Fence(_, FenceEvent::DeviceLost) => self.event(FenceEvent::DeviceLost)?,
             Action::Fence(g, e) if g == self.generation => self.event(e)?,
             Action::Fence(..) => {}
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
@@ -749,6 +868,12 @@ pub fn run() -> io::Result<()> {
         .ok();
     let mut app = App {
         search: None,
+        cache: Rc::new(RefCell::new(IconCache::load(
+            &config_dir().join("icons.bin"),
+        ))),
+        save_pending: false,
+        device_lost: false,
+        retry_pending: false,
         hwnd,
         path,
         flag: config_dir().join("icons.hidden"),
@@ -800,6 +925,7 @@ pub fn run() -> io::Result<()> {
         None
     };
     host::toggle_native_desktop_icons(false, &app.flag);
+    app.maintenance();
     let mut msg = MSG::default();
     let mut pending_desktop = false;
     'pump: loop {
@@ -852,7 +978,17 @@ pub fn run() -> io::Result<()> {
                 _ => {}
             }
         }
+        app.maintenance();
     }
+    let keep = app
+        .windows
+        .borrow()
+        .iter()
+        .flat_map(|w| w.search_items().1)
+        .map(|item| path_key(&item.path))
+        .collect();
+    app.cache.borrow_mut().prune(&keep);
+    app.save_icons();
     host::toggle_native_desktop_icons(false, &app.flag);
     Ok(())
 }

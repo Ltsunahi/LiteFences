@@ -23,6 +23,15 @@ use windows::{
     core::{Interface, Result, w},
 };
 
+pub type IconLoader = Rc<dyn Fn(&Path) -> Option<IconPixels>>;
+
+pub fn is_device_lost(err: &windows::core::Error) -> bool {
+    matches!(
+        err.code(),
+        DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET | D2DERR_RECREATE_TARGET
+    )
+}
+
 pub struct D2dShared {
     d3d: ID3D11Device,
     dxgi: IDXGIDevice,
@@ -95,6 +104,15 @@ pub struct FenceSurface {
     icons: HashMap<PathBuf, ID2D1Bitmap>,
     size: (u32, u32),
 }
+fn offline_dot(icon: D2D_RECT_F, scale: f32) -> D2D1_ELLIPSE {
+    let mut dot = D2D1_ELLIPSE::default();
+    dot.point.X = icon.right - 3. * scale;
+    dot.point.Y = icon.bottom - 3. * scale;
+    dot.radiusX = 3.5 * scale;
+    dot.radiusY = dot.radiusX;
+    dot
+}
+
 fn properties() -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -289,11 +307,12 @@ impl FenceSurface {
         selected: usize,
         d: f32,
         p: &FluentPalette,
+        loader: &IconLoader,
     ) -> Result<()> {
         let label = self.font(15. * d, false, false)?;
         let badge = self.font(12. * d, true, false)?;
         for row in rows {
-            self.cache_icon(&row.path, &mut super::shell::extract_icon_pixels)?;
+            self.cache_icon(&row.path, &mut |path| loader(path))?;
         }
         let dc = &self.dc;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -371,22 +390,29 @@ impl FenceSurface {
                         ink(p.accent),
                     );
                 }
+                let icon = rect(23. * d, y + 7. * d, 55. * d, y + 39. * d);
+                let opacity = if row.is_offline { 0.48 } else { 1. };
                 if let Some(bmp) = self.icons.get(&row.path) {
                     dc.DrawBitmap(
                         bmp,
-                        Some(&rect(23. * d, y + 7. * d, 55. * d, y + 39. * d)),
-                        1.,
+                        Some(&icon),
+                        opacity,
                         D2D1_INTERPOLATION_MODE_LINEAR,
                         None,
                         None,
                     );
+                }
+                if row.is_offline {
+                    let dot = offline_dot(icon, d);
+                    dc.FillEllipse(&dot, ink(p.text_secondary));
+                    dc.DrawEllipse(&dot, ink(p.surface_tint), d, None);
                 }
                 let x = w - (38. + 13. * row.group.chars().count().min(8) as f32) * d;
                 text(
                     &row.name,
                     &label,
                     rect(68. * d, y, x - 12. * d, bottom),
-                    p.text_primary,
+                    p.text_primary.with_alpha(p.text_primary.a * opacity),
                 );
                 dc.FillRoundedRectangle(
                     &round(rect(x, y + 11. * d, w - 21. * d, bottom - 11. * d), 6. * d),
@@ -452,6 +478,9 @@ impl FenceSurface {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
             dc.FillRectangle(&bounds(layout.header), ink(p.header_tint));
+            let highlight =
+                ColorRgba::rgb(255, 255, 255).with_alpha(if p.is_dark { 0.14 } else { 0.65 });
+            dc.FillRectangle(&rect(8. * d, 0., w - 8. * d, 1.), ink(highlight));
             if !state.rolled_up {
                 dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
             }
@@ -469,6 +498,20 @@ impl FenceSurface {
             if state.is_portal && state.can_go_up {
                 text("↑", &title, rect(x, 0., x + 20. * d, top), p.text_primary);
                 x += 24. * d;
+            }
+            if state.is_portal {
+                let y = top / 2.;
+                let body = round(rect(x, y - 4. * d, x + 16. * d, y + 6. * d), 1.8 * d);
+                dc.FillRoundedRectangle(
+                    &round(rect(x, y - 6. * d, x + 7. * d, y - 2. * d), 1.5 * d),
+                    ink(accent),
+                );
+                dc.FillRoundedRectangle(&body, ink(accent));
+                dc.FillRectangle(
+                    &rect(x + 2. * d, y - 2. * d, x + 14. * d, y - d),
+                    ink(highlight),
+                );
+                x += 22. * d;
             }
             let split = fold - 38. * d;
             if split > x {
@@ -540,34 +583,37 @@ impl FenceSurface {
                         cx + 24. * scale,
                         r.top + 52. * scale,
                     );
+                    let opacity = if item.is_offline { 0.48 } else { 1. };
                     if let Some(bmp) = self.icons.get(item.path) {
                         dc.DrawBitmap(
                             bmp,
                             Some(&icon),
-                            if item.is_offline { 0.45 } else { 1. },
+                            opacity,
                             D2D1_INTERPOLATION_MODE_LINEAR,
                             None,
                             None,
                         );
                     } else {
+                        let fill = if item.is_dir {
+                            accent.with_alpha(0.3)
+                        } else {
+                            p.border
+                        };
                         dc.FillRoundedRectangle(
                             &round(icon, 8. * d),
-                            ink(if item.is_dir {
-                                accent.with_alpha(0.3)
-                            } else {
-                                p.border
-                            }),
+                            ink(fill.with_alpha(fill.a * opacity)),
                         );
+                    }
+                    if item.is_offline {
+                        let dot = offline_dot(icon, scale);
+                        dc.FillEllipse(&dot, ink(p.text_secondary));
+                        dc.DrawEllipse(&dot, ink(p.surface_tint), d, None);
                     }
                     text(
                         item.label,
                         &label,
                         rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale),
-                        if item.is_offline {
-                            p.text_secondary
-                        } else {
-                            p.text_primary
-                        },
+                        p.text_primary.with_alpha(p.text_primary.a * opacity),
                     );
                 }
                 dc.PopAxisAlignedClip();

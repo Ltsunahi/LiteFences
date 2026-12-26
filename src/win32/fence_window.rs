@@ -1,7 +1,7 @@
 //! 每个分组由 UI 线程上的 FenceWindow 持有。应用需启用每显示器 DPI 感知并运行消息循环。
 use super::{
     d2d::*,
-    desktop_host, drop_target, dwm, shell,
+    desktop_host, drop_target, dwm,
     theme::{self, ColorRgba, FluentPalette},
     to_wide,
 };
@@ -53,6 +53,7 @@ pub struct FenceSpec {
 }
 #[derive(Debug)]
 pub enum FenceEvent {
+    DeviceLost,
     ReorderItems {
         id: usize,
         paths: Vec<String>,
@@ -146,7 +147,8 @@ impl State {
 struct Runtime {
     hwnd: HWND,
     state: RefCell<State>,
-    surface: RefCell<FenceSurface>,
+    surface: RefCell<Option<FenceSurface>>,
+    loader: IconLoader,
     emit: Rc<dyn Fn(FenceEvent)>,
     siblings: Rc<dyn Fn(usize) -> Vec<FenceBounds>>,
     registered: Cell<bool>,
@@ -185,6 +187,7 @@ impl Drop for FenceWindow {
 impl FenceWindow {
     pub fn create(
         shared: Rc<D2dShared>,
+        loader: IconLoader,
         mut spec: FenceSpec,
         emit: Rc<dyn Fn(FenceEvent)>,
         siblings: Rc<dyn Fn(usize) -> Vec<FenceBounds>>,
@@ -285,7 +288,8 @@ impl FenceWindow {
             inner: Rc::new(Runtime {
                 hwnd,
                 state: RefCell::new(state),
-                surface: RefCell::new(surface),
+                surface: RefCell::new(Some(surface)),
+                loader,
                 emit,
                 siblings,
                 registered: Cell::new(false),
@@ -330,19 +334,32 @@ impl FenceWindow {
     pub fn hwnd(&self) -> HWND {
         self.inner.hwnd
     }
-    pub(super) fn search_items(&self) -> (String, Vec<FenceItem>) {
+    pub(crate) fn search_items(&self) -> (String, Vec<FenceItem>) {
         let s = self.inner.state.borrow();
         (s.spec.title.clone(), s.spec.items.clone())
     }
     pub fn bounds(&self) -> FenceBounds {
         self.inner.state.borrow().spec.bounds
     }
+    pub fn recreate_surface(&self, shared: Rc<D2dShared>) -> Result<()> {
+        let b = self.bounds();
+        // 同一 HWND 的同一层只能绑定一个合成目标，先释放旧目标。
+        self.inner.surface.take();
+        let surface = FenceSurface::new(shared, self.hwnd(), b.width as u32, b.height as u32)?;
+        self.inner.surface.replace(Some(surface));
+        self.inner.paint()
+    }
     pub fn quick_show(&self, visible: bool) {
         // SAFETY: 窗口独占此定时器，反向切换时取消待执行的隐藏。
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), HIDE_TIMER);
         }
-        let animated = self.inner.surface.borrow().fade(visible).is_ok();
+        let animated = self
+            .inner
+            .surface
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.fade(visible).is_ok());
         // SAFETY: 不传回调，淡出结束后由本窗口处理 WM_TIMER。
         if visible
             || !animated
@@ -395,7 +412,9 @@ impl FenceWindow {
         s.hovered_tile = None;
         s.layout();
         drop(s);
-        if let Ok(mut surface) = self.inner.surface.try_borrow_mut() {
+        if let Ok(mut surface) = self.inner.surface.try_borrow_mut()
+            && let Some(surface) = surface.as_mut()
+        {
             surface.clear_icons();
         }
         self.inner.invalidate();
@@ -441,7 +460,10 @@ impl Runtime {
         theme::enable_native_dark_menus(dark);
     }
     fn paint(&self) -> Result<()> {
-        let Ok(mut surface) = self.surface.try_borrow_mut() else {
+        let Ok(mut slot) = self.surface.try_borrow_mut() else {
+            return Ok(());
+        };
+        let Some(surface) = slot.as_mut() else {
             return Ok(());
         };
         // Shell 扩展可能重入消息循环，先复制缺少图标的可见路径，查询期间释放状态借用。
@@ -459,7 +481,7 @@ impl Runtime {
         };
         let mut loaded: HashMap<_, _> = missing
             .into_iter()
-            .filter_map(|path| shell::extract_icon_pixels(&path).map(|icon| (path, icon)))
+            .filter_map(|path| (self.loader)(&path).map(|icon| (path, icon)))
             .collect();
         if !self.alive.get() {
             return Ok(());
@@ -1178,7 +1200,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let _ = EndPaint(hwnd, &ps);
             }
             if let Err(err) = rt.paint() {
-                eprintln!("分组绘制失败：{err}");
+                if is_device_lost(&err) {
+                    (rt.emit)(FenceEvent::DeviceLost);
+                } else {
+                    eprintln!("分组绘制失败：{err}");
+                }
             }
         }
         WM_ERASEBKGND => return LRESULT(1),
