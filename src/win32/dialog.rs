@@ -67,6 +67,32 @@ fn show_picker(dlg: &IFileDialog, owner: HWND, title: &str) -> Option<PathBuf> {
     }
 }
 
+pub fn pick_ico_file(owner: HWND, title: &str) -> Option<PathBuf> {
+    use windows::core::{PCWSTR, w};
+    with_com(|| {
+        let label = to_wide(t("图标文件 (*.ico)", "Icon files (*.ico)"));
+        // SAFETY: COM 单元和筛选器字符串在同步选择期间有效。
+        let dlg: IFileOpenDialog = unsafe {
+            let dlg: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            dlg.SetOptions(
+                dlg.GetOptions().ok()?
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_FILEMUSTEXIST
+                    | FOS_PATHMUSTEXIST,
+            )
+            .ok()?;
+            dlg.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+                pszName: PCWSTR(label.as_ptr()),
+                pszSpec: w!("*.ico"),
+            }])
+            .ok()?;
+            dlg
+        };
+        show_picker(&dlg, owner, title)
+    })
+}
+
 pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
     with_com(|| {
         // SAFETY: 在 UI 单元中创建并释放对话框，复制路径后归还 COM 缓冲区。

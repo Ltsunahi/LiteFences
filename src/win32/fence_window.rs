@@ -13,7 +13,7 @@ use crate::model::{
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::OnceLock,
     time::Instant,
@@ -36,6 +36,7 @@ use windows::{
 pub struct FenceItem {
     pub path: PathBuf,
     pub label: String,
+    pub custom_icon: Option<PathBuf>,
     pub is_dir: bool,
     pub is_offline: bool,
 }
@@ -66,6 +67,9 @@ pub enum FenceEvent {
         screen_x: i32,
         screen_y: i32,
     },
+    RenameItem(usize, FenceItem),
+    ChangeIcon(usize, PathBuf),
+    ResetIcon(PathBuf),
     Rename(usize),
     Rules(usize),
     Accent(usize, Option<&'static str>),
@@ -118,6 +122,8 @@ struct State {
     layout: FenceLayout,
     scroll_y: i32,
     scroll_goal: i32,
+    header_hovered: bool,
+    menu_button_hovered: bool,
     hovered_tile: Option<usize>,
     selected_tiles: Vec<usize>,
     drop_active: bool,
@@ -294,6 +300,8 @@ impl FenceWindow {
             layout: Default::default(),
             scroll_y: 0,
             scroll_goal: 0,
+            header_hovered: false,
+            menu_button_hovered: false,
             hovered_tile: None,
             selected_tiles: vec![],
             drop_active: false,
@@ -445,6 +453,22 @@ impl FenceWindow {
         }
         self.inner.invalidate();
     }
+    pub fn update_item(&self, path: &Path, label: &str, custom_icon: Option<&str>) {
+        let mut s = self.inner.state.borrow_mut();
+        if s.spec.is_portal {
+            return;
+        }
+        let Some(item) = s.spec.items.iter_mut().find(|i| i.path == path) else {
+            return;
+        };
+        label.clone_into(&mut item.label);
+        item.custom_icon = custom_icon.map(PathBuf::from);
+        drop(s);
+        if let Some(surface) = self.inner.surface.borrow_mut().as_mut() {
+            surface.invalidate_icon(path);
+        }
+        self.inner.invalidate();
+    }
     pub fn set_settings(&self, settings: SettingsSection) {
         let mut s = self.inner.state.borrow_mut();
         s.spec.settings = settings;
@@ -502,12 +526,14 @@ impl Runtime {
                 .filter(|(r, item)| {
                     r.intersects(s.layout.viewport) && !surface.has_icon(&item.path)
                 })
-                .map(|(_, item)| item.path.clone())
+                .map(|(_, item)| (item.path.clone(), item.custom_icon.clone()))
                 .collect()
         };
         let mut loaded: HashMap<_, _> = missing
             .into_iter()
-            .filter_map(|path| (self.loader)(&path).map(|icon| (path, icon)))
+            .filter_map(|(path, custom)| {
+                (self.loader)(&path, custom.as_deref()).map(|icon| (path, icon))
+            })
             .collect();
         if !self.alive.get() {
             return Ok(());
@@ -530,6 +556,8 @@ impl Runtime {
             title: s.title(),
             accent_override: s.spec.accent_override,
             items: &items,
+            header_hovered: s.header_hovered,
+            menu_button_hovered: s.menu_button_hovered,
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
             marquee: s
@@ -931,11 +959,17 @@ impl Runtime {
             return;
         }
         let Some(offset) = s.drag else {
-            let tile = match s.layout.hit_test(x, y) {
+            let target = s.layout.hit_test(x, y);
+            let header = s.layout.header.contains(x, y);
+            let menu = target == HitTarget::MenuButton;
+            let tile = match target {
                 HitTarget::Tile(i) => Some(i),
                 _ => None,
             };
-            if tile != s.hovered_tile {
+            if tile != s.hovered_tile || header != s.header_hovered || menu != s.menu_button_hovered
+            {
+                s.header_hovered = header;
+                s.menu_button_hovered = menu;
                 s.hovered_tile = tile;
                 self.invalidate();
             }
@@ -993,6 +1027,18 @@ impl Runtime {
             HitTarget::Header if double => {
                 drop(s);
                 self.toggle();
+            }
+            HitTarget::MenuButton if !double => {
+                let button = s.layout.menu_button_rect;
+                drop(s);
+                self.menu(
+                    x,
+                    y,
+                    Some(POINT {
+                        x: button.x,
+                        y: button.bottom(),
+                    }),
+                );
             }
             HitTarget::FoldButton if !double => {
                 drop(s);
@@ -1070,7 +1116,7 @@ impl Runtime {
             (self.emit)(FenceEvent::OpenItem(item.path));
         }
     }
-    fn menu(&self, x: i32, y: i32) {
+    fn menu(&self, x: i32, y: i32, anchor: Option<POINT>) {
         let s = self.state.borrow();
         let id = s.spec.id;
         let portal = s.spec.is_portal;
@@ -1109,7 +1155,7 @@ impl Runtime {
         } else {
             &[fold, t("重命名分组…", "Rename fence…")]
         };
-        let mut point = POINT { x, y };
+        let mut point = anchor.unwrap_or(POINT { x, y });
         // SAFETY: 弹出菜单独立拥有，模态循环期间不持有状态借用。
         let cmd = unsafe {
             if !ClientToScreen(self.hwnd, &mut point).as_bool() {
@@ -1122,6 +1168,26 @@ impl Runtime {
                 }
                 let wide = to_wide(label);
                 let _ = AppendMenuW(menu, MF_STRING, i + 1, windows::core::PCWSTR(wide.as_ptr()));
+            }
+            if let Some(tile) = &item
+                && !portal
+                && paths.len() == 1
+            {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                for (cmd, label) in [
+                    (7, t("重命名…", "Rename...")),
+                    (8, t("更换图标…", "Change Icon...")),
+                    (9, t("恢复默认图标", "Reset Default Icon")),
+                ] {
+                    if cmd != 9 || tile.custom_icon.is_some() {
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            cmd,
+                            windows::core::PCWSTR(to_wide(label).as_ptr()),
+                        );
+                    }
+                }
             }
             if item.is_none() {
                 let sorts = if portal {
@@ -1220,6 +1286,9 @@ impl Runtime {
                 4 => (self.emit)(FenceEvent::CopyPaths(paths)),
                 5 => (self.emit)(FenceEvent::ShowProperties(item.path)),
                 6 => (self.emit)(FenceEvent::RemoveItems(id, paths)),
+                7 => (self.emit)(FenceEvent::RenameItem(id, item)),
+                8 => (self.emit)(FenceEvent::ChangeIcon(id, item.path)),
+                9 => (self.emit)(FenceEvent::ResetIcon(item.path)),
                 _ => {}
             }
         } else {
@@ -1395,7 +1464,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_TIMER if matches!(w.0, HOVER_OPEN_TIMER | HOVER_CLOSE_TIMER) => rt.hover_timeout(w.0),
         WM_MOUSELEAVE => {
             rt.hover(false);
-            rt.state.borrow_mut().hovered_tile = None;
+            let mut s = rt.state.borrow_mut();
+            s.hovered_tile = None;
+            s.header_hovered = false;
+            s.menu_button_hovered = false;
+            drop(s);
             rt.invalidate();
         }
         WM_KEYDOWN if rt.key_down(VIRTUAL_KEY(w.0 as u16)) => {}
@@ -1439,7 +1512,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_RBUTTONUP => {
             rt.state.borrow_mut().menu_active = true;
             rt.hover(false);
-            rt.menu(x, y);
+            rt.menu(x, y, None);
             rt.state.borrow_mut().menu_active = false;
             rt.hover(false);
         }

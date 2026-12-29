@@ -33,6 +33,7 @@ thread_local! {
 }
 pub(super) struct Entry {
     pub path: PathBuf,
+    pub custom_icon: Option<PathBuf>,
     pub name: String,
     pub group: String,
     pub is_offline: bool,
@@ -123,7 +124,8 @@ impl QuickSearch {
             .min(area.height as f32 / 460.);
         let px = |n: f32| (n * scale).round() as i32;
         let (width, height) = (px(600.), px(454.));
-        let palette = theme::resolve_palette(config.settings.theme_mode, 1.);
+        let palette =
+            theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
         COLORS.set((
             palette.text_primary.to_colorref_bgr(),
             palette.header_tint.to_colorref_bgr(),
@@ -242,6 +244,8 @@ impl QuickSearch {
         Ok(search)
     }
     pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
+        self.palette =
+            theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
         // SAFETY: 同步调用期间窗口和临时字符串均有效。
         unsafe {
             SetWindowTextW(
@@ -282,6 +286,7 @@ impl QuickSearch {
                         .get(&id)
                         .map_or((0, 0), |u| (u.count, u.last_used)),
                     key: SearchKey::new(&item.label, &path),
+                    custom_icon: item.custom_icon,
                     name: item.label,
                     is_offline: item.is_offline,
                     path: item.path,

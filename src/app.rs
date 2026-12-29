@@ -201,7 +201,11 @@ impl App {
 
     fn icon_loader(&self) -> IconLoader {
         let cache = self.cache.clone();
-        Rc::new(move |path| {
+        Rc::new(move |path, custom| {
+            // 自定义图标只缓存到当前绘制表面，避免覆盖原始 Shell 图标。
+            if let Some(icon) = custom.and_then(shell::extract_ico_file_pixels) {
+                return Some(icon);
+            }
             let key = path_key(path);
             let fingerprint = fs::metadata(path).ok().and_then(|meta| {
                 let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
@@ -335,6 +339,11 @@ impl App {
                 });
             }
             result[i].push(FenceItem {
+                custom_icon: names
+                    .get(&k)
+                    .and_then(|(i, _)| c.items[*i].icon.as_deref())
+                    .filter(|p| !p.trim().is_empty())
+                    .map(PathBuf::from),
                 is_offline: !self.desktop.contains(&k) && !e.path.exists(),
                 path: e.path,
                 label,
@@ -397,6 +406,7 @@ impl App {
             .into_iter()
             .map(|e| FenceItem {
                 path: e.path,
+                custom_icon: None,
                 label: e.display_name,
                 is_dir: e.is_dir,
                 is_offline: false,
@@ -609,6 +619,34 @@ impl App {
         }
         Ok(())
     }
+    fn edit_item(
+        &mut self,
+        path: &Path,
+        change: impl FnOnce(&mut Config, &str) -> bool,
+    ) -> io::Result<()> {
+        let before = self.config.clone();
+        if change(&mut self.config, &path.to_string_lossy()) {
+            self.undo.push((before, self.revision));
+            let key = path_key(path);
+            self.cache.borrow_mut().invalidate(&key);
+            self.save();
+            if let Some(item) = self
+                .config
+                .items
+                .iter()
+                .find(|i| groups::key(&i.path) == key)
+            {
+                let icon = groups::custom_icon_for(&self.config, &key);
+                for win in self.windows.borrow().iter() {
+                    win.update_item(path, &item.name, icon);
+                }
+            }
+            if let Some(search) = self.search.as_mut() {
+                search.refresh(&self.config, &self.windows.borrow())?;
+            }
+        }
+        Ok(())
+    }
     fn event(&mut self, event: FenceEvent) -> io::Result<()> {
         use FenceEvent::*;
         let n = self.config.groups.len();
@@ -649,6 +687,29 @@ impl App {
                     })?;
                 }
             }
+            RenameItem(id, item) => {
+                let owner = self.windows.borrow()[id].hwnd();
+                let s = &self.config.settings;
+                let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+                if let Some(name) = dialog::prompt_text(
+                    owner,
+                    t("重命名", "Rename"),
+                    t("输入新名称", "Enter a new name"),
+                    &item.label,
+                    dark,
+                ) {
+                    self.edit_item(&item.path, |c, p| groups::set_item_name(c, p, name))?;
+                }
+            }
+            ChangeIcon(id, path) => {
+                let owner = self.windows.borrow()[id].hwnd();
+                if let Some(ico) = dialog::pick_ico_file(owner, t("更换图标", "Change Icon")) {
+                    self.edit_item(&path, |c, p| {
+                        groups::set_item_icon(c, p, Some(ico.to_string_lossy().into_owned()))
+                    })?;
+                }
+            }
+            ResetIcon(path) => self.edit_item(&path, |c, p| groups::set_item_icon(c, p, None))?,
             Rename(id) | Rules(id) => {
                 let rules = matches!(event, Rules(_));
                 let default = groups::fallback_index(&self.config) == Some(id);
@@ -920,13 +981,14 @@ impl App {
             10..=12 => s.backdrop = tray::MATERIALS[cmd - 10],
             20..=22 => s.theme_mode = tray::THEMES[cmd - 20],
             50..=52 => s.lang = i18n::LANGUAGES[cmd - 50].into(),
+            60..=63 => s.fence_opacity = tray::OPACITIES[cmd - 60],
             30..=32 => s.density = tray::SIZES[cmd - 30].into(),
             _ => {}
         }
-        if matches!(cmd,tray::HOVER|10..=12|20..=22|30..=32|50..=52) {
+        if matches!(cmd,tray::HOVER|10..=12|20..=22|30..=32|50..=52|60..=63) {
             self.apply_settings();
             self.save();
-            if (50..=52).contains(&cmd)
+            if matches!(cmd,50..=52|60..=63)
                 && let Some(search) = self.search.as_mut()
             {
                 search.refresh(&self.config, &self.windows.borrow())?;

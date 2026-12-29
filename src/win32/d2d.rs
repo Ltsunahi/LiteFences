@@ -24,7 +24,7 @@ use windows::{
     core::{Interface, Result, w},
 };
 
-pub type IconLoader = Rc<dyn Fn(&Path) -> Option<IconPixels>>;
+pub type IconLoader = Rc<dyn Fn(&Path, Option<&Path>) -> Option<IconPixels>>;
 
 pub fn is_device_lost(err: &windows::core::Error) -> bool {
     matches!(
@@ -86,6 +86,8 @@ pub struct FenceRenderState<'a> {
     pub title: &'a str,
     pub accent_override: Option<ColorRgba>,
     pub items: &'a [FenceRenderItem<'a>],
+    pub header_hovered: bool,
+    pub menu_button_hovered: bool,
     pub hovered_tile: Option<usize>,
     pub marquee: Option<RectI>,
     pub selected_tiles: &'a [usize],
@@ -226,6 +228,9 @@ impl FenceSurface {
         }
         self.bind(width, height)
     }
+    pub fn invalidate_icon(&mut self, path: &Path) {
+        self.icons.remove(path);
+    }
     pub fn clear_icons(&mut self) {
         self.icons.clear();
     }
@@ -314,7 +319,9 @@ impl FenceSurface {
         let label = self.font(15. * d, false, false)?;
         let badge = self.font(12. * d, true, false)?;
         for row in rows {
-            self.cache_icon(&row.path, &mut |path| loader(path))?;
+            self.cache_icon(&row.path, &mut |path| {
+                loader(path, row.custom_icon.as_deref())
+            })?;
         }
         let dc = &self.dc;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -515,7 +522,8 @@ impl FenceSurface {
                 );
                 x += 22. * d;
             }
-            let split = fold - 38. * d;
+            let menu = layout.menu_button_rect;
+            let split = menu.x as f32 - 38. * d;
             if split > x {
                 text(state.title, &title, rect(x, 0., split, top), p.text_primary);
             }
@@ -523,7 +531,7 @@ impl FenceSurface {
                 text(
                     &state.items.len().to_string(),
                     &count,
-                    rect(split + 4. * d, 0., fold, top),
+                    rect(split + 4. * d, 0., menu.x as f32, top),
                     p.text_secondary,
                 );
             }
@@ -533,6 +541,27 @@ impl FenceSurface {
                 v.Y = y;
                 v
             };
+            if state.header_hovered && menu.width > 0 {
+                let cx = menu.x as f32 + menu.width as f32 / 2.;
+                let cy = top / 2.;
+                if state.menu_button_hovered {
+                    let r = 13. * d;
+                    dc.FillRoundedRectangle(
+                        &round(rect(cx - r, cy - r, cx + r, cy + r), 6. * d),
+                        ink(p.tile_hover),
+                    );
+                }
+                for dx in [-5., 0., 5.] {
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: point(cx + dx * d, cy),
+                            radiusX: 1.5 * d,
+                            radiusY: 1.5 * d,
+                        },
+                        ink(p.fold_chevron),
+                    );
+                }
+            }
             let cx = (fold + w) / 2.;
             let dy = if state.rolled_up { 2. * d } else { -2. * d };
             for dx in [-4.5, 4.5] {

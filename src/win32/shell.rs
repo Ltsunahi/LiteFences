@@ -221,7 +221,7 @@ pub fn extract_icon_pixels(path: &Path) -> Option<IconPixels> {
     let path = to_wide(path);
     with_com(|| {
         let mut file = SHFILEINFOW::default();
-        let mut info = ICONINFO::default();
+
         // SAFETY: 路径与输出结构在调用中有效。GetIcon 返回独立句柄，取出位图后立即销毁。
         unsafe {
             if SHGetFileInfoW(
@@ -235,22 +235,44 @@ pub fn extract_icon_pixels(path: &Path) -> Option<IconPixels> {
                 return None;
             }
             let list: IImageList = SHGetImageList(SHIL_EXTRALARGE as i32).ok()?;
-            let icon = list.GetIcon(file.iIcon, ILD_TRANSPARENT.0).ok()?;
-            let result = GetIconInfo(icon, &mut info);
-            let _ = DestroyIcon(icon);
-            result.ok()?;
+            decode_owned_icon(list.GetIcon(file.iIcon, ILD_TRANSPARENT.0).ok()?)
         }
-        let result = decode_icon(&info);
-        for bitmap in [info.hbmColor, info.hbmMask] {
-            if !bitmap.is_invalid() {
-                // SAFETY: GetIconInfo 返回的位图归调用者所有，解码结束后分别释放。
-                unsafe {
-                    let _ = DeleteObject(bitmap.into());
-                }
+    })
+}
+pub fn extract_ico_file_pixels(ico_path: &Path) -> Option<IconPixels> {
+    let path = to_wide(ico_path);
+    // SAFETY: 路径以零结尾，未使用共享标志，句柄交给解码函数释放。
+    let handle = unsafe {
+        LoadImageW(
+            None,
+            PCWSTR(path.as_ptr()),
+            IMAGE_ICON,
+            48,
+            48,
+            LR_LOADFROMFILE,
+        )
+    }
+    .ok()?;
+    decode_owned_icon(HICON(handle.0))
+}
+fn decode_owned_icon(icon: HICON) -> Option<IconPixels> {
+    let mut info = ICONINFO::default();
+    // SAFETY: 独占图标句柄，无论位图提取是否成功都释放。
+    unsafe {
+        let result = GetIconInfo(icon, &mut info);
+        let _ = DestroyIcon(icon);
+        result.ok()?;
+    }
+    let result = decode_icon(&info);
+    for bitmap in [info.hbmColor, info.hbmMask] {
+        if !bitmap.is_invalid() {
+            // SAFETY: GetIconInfo 返回的位图归调用者所有，解码结束后分别释放。
+            unsafe {
+                let _ = DeleteObject(bitmap.into());
             }
         }
-        result
-    })
+    }
+    result
 }
 
 fn execute(path: &Path, verb: PCWSTR) -> bool {

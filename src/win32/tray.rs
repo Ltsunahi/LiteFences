@@ -111,6 +111,7 @@ pub const MATERIALS: [BackdropStyle; 3] = [
     BackdropStyle::MicaAlt,
 ];
 pub const THEMES: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+pub const OPACITIES: [f32; 4] = [0.55, 0.75, 0.85, 0.95];
 pub const SIZES: [&str; 3] = ["compact", "normal", "large"];
 
 fn item(menu: HMENU, id: usize, label: &str, checked: bool) {
@@ -124,7 +125,13 @@ fn item(menu: HMENU, id: usize, label: &str, checked: bool) {
         );
     }
 }
-fn submenu(parent: HMENU, label: &str, base: usize, labels: [&str; 3], selected: usize) {
+fn submenu<const N: usize>(
+    parent: HMENU,
+    label: &str,
+    base: usize,
+    labels: [&str; N],
+    selected: usize,
+) {
     // SAFETY: 成功挂接后由父菜单统一销毁。
     unsafe {
         let sub = CreatePopupMenu();
@@ -194,6 +201,21 @@ pub(crate) fn menu(
             10,
             ["Acrylic", "Mica", "Mica Alt"],
             s.backdrop as usize,
+        );
+        submenu(
+            m,
+            t("透明度", "Opacity"),
+            60,
+            [
+                t("通透", "Translucent"),
+                t("均衡", "Balanced"),
+                t("磨砂", "Frosted"),
+                t("实感", "Solid"),
+            ],
+            OPACITIES
+                .iter()
+                .position(|&v| v == s.fence_opacity)
+                .unwrap_or(usize::MAX),
         );
         submenu(
             m,

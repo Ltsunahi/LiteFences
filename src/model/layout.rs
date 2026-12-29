@@ -197,6 +197,7 @@ pub fn hit_test_resize_edge(x: i32, y: i32, w: i32, h: i32, border: i32) -> Resi
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     Header,
+    MenuButton,
     FoldButton,
     Tile(usize),
     ContentEmpty,
@@ -207,6 +208,7 @@ pub enum HitTarget {
 #[derive(Debug, Default)]
 pub struct FenceLayout {
     pub header: RectI,
+    pub menu_button_rect: RectI,
     pub fold_button: RectI,
     pub viewport: RectI,
     /// 客户区坐标，索引与项目一一对应。绘制时按 viewport 裁剪。
@@ -217,6 +219,9 @@ pub struct FenceLayout {
 }
 impl FenceLayout {
     pub fn hit_test(&self, x: i32, y: i32) -> HitTarget {
+        if self.menu_button_rect.contains(x, y) {
+            return HitTarget::MenuButton;
+        }
         if self.fold_button.contains(x, y) {
             return HitTarget::FoldButton;
         }
@@ -254,6 +259,12 @@ pub fn compute_fence_layout(
             x: 0,
             y: 0,
             width: w,
+            height: top,
+        },
+        menu_button_rect: RectI {
+            x: (w - 2 * fold).max(0),
+            y: 0,
+            width: fold.min(w - fold),
             height: top,
         },
         fold_button: RectI {
@@ -527,6 +538,10 @@ mod tests {
     fn normal_and_folded() {
         let layout = compute_fence_layout(400, 300, 96, Density::Normal, 2, 50, false);
         assert_eq!(layout.hit_test(2, 2), HitTarget::Header);
+        assert_eq!(layout.hit_test(327, 18), HitTarget::Header);
+        assert_eq!(layout.hit_test(328, 18), HitTarget::MenuButton);
+        assert_eq!(layout.hit_test(363, 18), HitTarget::MenuButton);
+        assert_eq!(layout.hit_test(364, 18), HitTarget::FoldButton);
         assert_eq!(layout.hit_test(399, 2), HitTarget::FoldButton);
         assert_eq!(layout.hit_test(10, 50), HitTarget::Tile(0));
         assert_eq!(layout.hit_test(10, 250), HitTarget::ContentEmpty);

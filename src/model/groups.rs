@@ -10,6 +10,43 @@ pub fn key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
+fn item_mut<'a>(c: &'a mut Config, path: &str) -> Option<&'a mut ItemEntry> {
+    let k = key(path);
+    c.items.iter_mut().find(|i| key(&i.path) == k)
+}
+
+pub fn set_item_name(c: &mut Config, path: &str, new_name: String) -> bool {
+    let name = new_name.trim();
+    let Some(item) = item_mut(c, path) else {
+        return false;
+    };
+    if name.is_empty() || item.name == name {
+        return false;
+    }
+    item.name = name.into();
+    true
+}
+pub fn set_item_icon(c: &mut Config, path: &str, icon_path: Option<String>) -> bool {
+    let Some(item) = item_mut(c, path) else {
+        return false;
+    };
+    let icon = icon_path.filter(|p| !p.trim().is_empty());
+    if item.icon == icon {
+        return false;
+    }
+    item.icon = icon;
+    true
+}
+pub fn custom_icon_for<'a>(c: &'a Config, path: &str) -> Option<&'a str> {
+    let k = key(path);
+    c.items
+        .iter()
+        .find(|i| key(&i.path) == k)?
+        .icon
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+}
+
 pub fn new_group(name: String) -> GroupEntry {
     GroupEntry {
         fallback: false,
@@ -294,6 +331,26 @@ mod tests {
     }
     fn order(c: &Config) -> Vec<&str> {
         c.items.iter().map(|e| e.icon.as_deref().unwrap()).collect()
+    }
+    #[test]
+    fn set_item_name_normalizes_and_skips_noops() {
+        let mut c = sample();
+        assert!(set_item_name(&mut c, "A.C", " 文件 ".into()));
+        assert!(!set_item_name(&mut c, "a.c", "文件".into()));
+        assert!(!set_item_name(&mut c, "a.c", " ".into()));
+        assert!(!set_item_name(&mut c, "missing", "x".into()));
+        assert_eq!(item_mut(&mut c, "a.c").unwrap().name, "文件");
+    }
+    #[test]
+    fn set_item_icon_and_reset() {
+        let mut c = sample();
+        c.items[0].path = "C:/Test".into();
+        assert!(set_item_icon(&mut c, r"c:\test", Some("new.ico".into())));
+        assert_eq!(custom_icon_for(&c, "C:/TEST"), Some("new.ico"));
+        assert!(!set_item_icon(&mut c, "C:/Test", Some("new.ico".into())));
+        assert!(set_item_icon(&mut c, "C:/Test", None));
+        assert_eq!(custom_icon_for(&c, "C:/Test"), None);
+        assert!(!set_item_icon(&mut c, "missing", Some("a.ico".into())));
     }
     #[test]
     fn reorder_in_group_preserves_slots() {

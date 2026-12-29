@@ -90,6 +90,9 @@ impl IconCache {
         self.dirty = true;
     }
 
+    pub fn invalidate(&mut self, key: &str) {
+        self.dirty |= self.entries.remove(key).is_some();
+    }
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -151,6 +154,17 @@ mod tests {
         assert!(c.get("桌面", 42, 9).is_some());
         assert!(c.get("b", 1, 2).is_none());
         fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn invalidate_only_requested_icon() {
+        let mut c = sample();
+        c.dirty = false;
+        c.invalidate("missing");
+        assert!(!c.is_dirty());
+        c.invalidate("桌面");
+        assert!(c.is_dirty());
+        assert!(c.get("桌面", 42, 9).is_none());
+        assert!(c.get("b", 1, 2).is_some());
     }
     #[test]
     fn fingerprint() {
