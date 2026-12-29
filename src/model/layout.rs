@@ -218,6 +218,17 @@ pub struct FenceLayout {
     pub scroll_y: i32,
 }
 impl FenceLayout {
+    pub fn edge_scroll_delta(&self, x: i32, y: i32, zone: i32, speed: i32) -> i32 {
+        let v = self.viewport;
+        let zone = zone.min(v.height / 2);
+        if self.max_scroll == 0 || zone <= 0 || !v.contains(x, y) {
+            return 0;
+        }
+        let depth = (zone - (v.bottom() - 1 - y)).max(0) - (zone - (y - v.y)).max(0);
+        let step = depth.signum() * ((depth.abs() * speed + zone - 1) / zone);
+        (self.scroll_y + step).clamp(0, self.max_scroll) - self.scroll_y
+    }
+
     pub fn hit_test(&self, x: i32, y: i32) -> HitTarget {
         if self.menu_button_rect.contains(x, y) {
             return HitTarget::MenuButton;
@@ -339,7 +350,30 @@ pub fn marquee_rect(layout: &FenceLayout, (ax, ay): (i32, i32), (bx, by): (i32, 
 }
 
 pub fn tiles_in_marquee(layout: &FenceLayout, start: (i32, i32), end: (i32, i32)) -> Vec<usize> {
-    let rect = marquee_rect(layout, start, end);
+    tiles_in_rect(layout, marquee_rect(layout, start, end))
+}
+
+/// 起点随内容滚动，可移出视口；仅限制当前鼠标位置，保留滚出视口的选项。
+pub fn tiles_in_scrolled_marquee(
+    layout: &FenceLayout,
+    (ax, ay): (i32, i32),
+    (x, y): (i32, i32),
+) -> Vec<usize> {
+    let v = layout.viewport;
+    let bx = x.clamp(v.x, v.right());
+    let by = y.clamp(v.y, v.bottom());
+    tiles_in_rect(
+        layout,
+        RectI {
+            x: ax.min(bx),
+            y: ay.min(by),
+            width: (ax - bx).abs(),
+            height: (ay - by).abs(),
+        },
+    )
+}
+
+fn tiles_in_rect(layout: &FenceLayout, rect: RectI) -> Vec<usize> {
     layout
         .tiles
         .iter()
@@ -562,6 +596,35 @@ mod tests {
         assert_eq!(l.hit_test(last.x, last.y), HitTarget::Tile(99));
         assert_eq!(l.hit_test(319, 200), HitTarget::Scrollbar);
         assert_eq!(l.hit_test(20, 25), HitTarget::Header);
+    }
+
+    #[test]
+    fn edge_scroll_scales_and_stops_at_limits() {
+        let mut l = compute_fence_layout(300, 180, 96, Density::Normal, 40, 50, false);
+        let v = l.viewport;
+        let step = |l: &FenceLayout, x, y| l.edge_scroll_delta(x, y, 28, 10);
+        assert_eq!(step(&l, 10, v.y), -10);
+        assert_eq!(step(&l, 10, v.y + 27), -1);
+        assert_eq!(step(&l, 10, v.y + 28), 0);
+        assert_eq!(step(&l, 10, v.bottom() - 1), 10);
+        assert_eq!(step(&l, v.right(), v.y), 0);
+        l.scroll_y = 0;
+        assert_eq!(step(&l, 10, v.y), 0);
+        l.scroll_y = l.max_scroll - 2;
+        assert_eq!(step(&l, 10, v.bottom() - 1), 2);
+    }
+    #[test]
+    fn scrolled_marquee_keeps_anchor_and_shrinks_on_return() {
+        let l = compute_fence_layout(300, 180, 96, Density::Normal, 40, 200, false);
+        let first = l.tiles[0];
+        let v = l.viewport;
+        assert!(first.bottom() < v.y);
+        let start = (first.x, first.y);
+        let full = tiles_in_scrolled_marquee(&l, start, (first.right(), v.bottom()));
+        let smaller = tiles_in_scrolled_marquee(&l, start, (first.right(), v.y));
+        assert!(smaller.contains(&0));
+        assert!(full.starts_with(&smaller));
+        assert!(full.len() > smaller.len());
     }
 
     #[test]

@@ -4,5 +4,6 @@ pub mod i18n;
 pub mod icon_cache;
 pub mod layout;
 pub mod rules;
+pub mod snapshots;
 pub mod undo;
 pub mod version;

@@ -90,6 +90,11 @@ pub fn set_autostart(enabled: bool) -> bool {
     }
 }
 
+pub const SAVE_LAYOUT: usize = 70;
+pub const RESTORE_ALL: usize = 71;
+pub const SNAPSHOT_BASE: usize = 100;
+pub const HIDDEN_BASE: usize = 200;
+const HIDDEN_LIMIT: usize = 15;
 pub const TOGGLE: usize = 1;
 pub const NEW: usize = 2;
 pub const REFRESH: usize = 3;
@@ -134,29 +139,39 @@ fn submenu<const N: usize>(
     labels: [&str; N],
     selected: usize,
 ) {
-    // SAFETY: 成功挂接后由父菜单统一销毁。
-    unsafe {
-        let sub = CreatePopupMenu();
-        if sub.is_null() {
-            return;
-        }
-        if AppendMenuW(parent, MF_POPUP, sub as usize, to_wide(label).as_ptr()) == 0 {
-            DestroyMenu(sub);
-            return;
-        }
+    if let Some(sub) = popup(parent, label, true) {
         for (i, name) in labels.into_iter().enumerate() {
             item(sub, base + i, name, i == selected);
         }
     }
 }
+
+fn popup(parent: HMENU, label: &str, enabled: bool) -> Option<HMENU> {
+    let flags = MF_POPUP | if enabled { 0 } else { MF_GRAYED };
+    // SAFETY: 成功挂接后由父菜单统一销毁，失败时释放未挂接菜单。
+    unsafe {
+        let sub = CreatePopupMenu();
+        if sub.is_null() {
+            return None;
+        }
+        if AppendMenuW(parent, flags, sub as usize, to_wide(label).as_ptr()) == 0 {
+            DestroyMenu(sub);
+            return None;
+        }
+        Some(sub)
+    }
+}
+
 pub(crate) fn menu(
     hwnd: HWND,
-    s: &SettingsSection,
+    config: &Config,
+    snapshots: &[crate::model::snapshots::LayoutSnapshot],
     hidden: bool,
     icons: bool,
     undo: bool,
     redo: bool,
 ) -> usize {
+    let s = &config.settings;
     theme::enable_native_dark_menus(theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark);
     // SAFETY: 在控制器线程创建菜单，返回命令后释放整棵菜单。
     unsafe {
@@ -194,6 +209,39 @@ pub(crate) fn menu(
         item(m, NEW, t("新建分组", "New fence"), false);
         item(m, PORTAL, t("添加文件夹入口…", "Add folder portal…"), false);
         item(m, ARRANGE, t("自动排列分组", "Auto-arrange fences"), false);
+        if let Some(sub) = popup(m, t("布局快照", "Layout Snapshots"), true) {
+            item(
+                sub,
+                SAVE_LAYOUT,
+                t("保存当前布局…", "Save Current Layout..."),
+                false,
+            );
+            if !snapshots.is_empty() {
+                AppendMenuW(sub, MF_SEPARATOR, 0, null());
+                for (i, snapshot) in snapshots.iter().enumerate() {
+                    item(
+                        sub,
+                        SNAPSHOT_BASE + i,
+                        &snapshot.name.replace('&', "&&"),
+                        false,
+                    );
+                }
+            }
+        }
+        if let Some(sub) = popup(
+            m,
+            t("已隐藏的桌面图标", "Hidden Desktop Icons"),
+            !config.hidden.is_empty(),
+        ) {
+            for (i, path) in config.hidden.iter().take(HIDDEN_LIMIT).enumerate() {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                item(sub, HIDDEN_BASE + i, &name.replace('&', "&&"), false);
+            }
+            if !config.hidden.is_empty() {
+                AppendMenuW(sub, MF_SEPARATOR, 0, null());
+                item(sub, RESTORE_ALL, t("全部还原", "Restore All"), false);
+            }
+        }
         for (id, label, enabled) in [
             (UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo),
             (REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo),

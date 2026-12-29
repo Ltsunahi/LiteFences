@@ -462,3 +462,38 @@ fn renamed_fallback_and_rule_membership() {
     assert_eq!(c.items[1].path, "会议.pdf");
     assert!(!reorder_in_group(&mut c, 0, &["会议.pdf".into()], "a.pdf"));
 }
+
+pub fn restore_hidden_item(config: &mut Config, path: &str) -> bool {
+    let target = key(path);
+    let before = config.hidden.len();
+    config.hidden.retain(|p| key(p) != target);
+    before != config.hidden.len()
+}
+
+pub fn restore_all_hidden(config: &mut Config) -> usize {
+    let count = config.hidden.len();
+    config.hidden.clear();
+    count
+}
+
+#[test]
+fn restore_hidden_item_matches_windows_paths() {
+    let mut c = Config {
+        hidden: vec!["C:/A".into(), "B".into()],
+        ..Config::default()
+    };
+    assert!(restore_hidden_item(&mut c, r"c:\a"));
+    assert_eq!(c.hidden, ["B"]);
+    assert!(!restore_hidden_item(&mut c, "C:/A"));
+}
+
+#[test]
+fn restore_hidden_all_counts_changes() {
+    let mut c = Config {
+        hidden: vec!["A".into(), "B".into()],
+        ..Config::default()
+    };
+    assert_eq!(restore_all_hidden(&mut c), 2);
+    assert!(c.hidden.is_empty());
+    assert_eq!(restore_all_hidden(&mut c), 0);
+}

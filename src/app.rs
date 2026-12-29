@@ -1,7 +1,14 @@
 //! 控制器只在外层消息循环处理事件，避免菜单、OLE 等嵌套消息循环重入应用状态。
 use crate::model::i18n::{self, t};
 use crate::{
-    model::{config::*, groups, icon_cache::IconCache, layout, undo::UndoStack},
+    model::{
+        config::*,
+        groups,
+        icon_cache::IconCache,
+        layout,
+        snapshots::{SnapshotStore, apply_snapshot},
+        undo::UndoStack,
+    },
     win32::{
         d2d::{D2dShared, IconLoader},
         desktop_host as host, dialog,
@@ -585,8 +592,42 @@ impl App {
         }
         Ok(())
     }
+    fn capture_layout(&self, label: &str) -> io::Result<()> {
+        let path = config_dir().join("snapshots.json");
+        let result = SnapshotStore::load_from_path(&path).and_then(|mut store| {
+            let mut local = SYSTEMTIME::default();
+            // SAFETY: 输出指针指向有效的本地时间结构。
+            unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local) };
+            let name = format!(
+                "{label}  {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+            );
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            store.capture(name, now, &self.config);
+            store.save_to_path(&path)
+        });
+        if let Err(e) = &result {
+            self.message(
+                &format!(
+                    "{} {e}",
+                    t("保存布局快照失败", "Failed to save layout snapshot")
+                ),
+                MB_ICONERROR,
+            );
+        }
+        result
+    }
+
     fn import(&mut self, path: &Path) -> io::Result<()> {
         let config = parse_import_bytes(&fs::read(path)?)?;
+        self.capture_layout(t("导入配置前", "Before import"))?;
+        self.replace_config(config, true)
+    }
+
+    fn replace_config(&mut self, config: Config, imported: bool) -> io::Result<()> {
         let before = std::mem::replace(&mut self.config, config);
         let dirs = std::mem::take(&mut self.dirs);
         self.reset_dirs();
@@ -607,9 +648,11 @@ impl App {
         drop(old);
         self.search = None;
         self.undo.push((before, self.revision));
-        self.revision += 1;
-        self.apply_settings();
-        self.bind_inputs();
+        if imported {
+            self.revision += 1;
+            self.apply_settings();
+            self.bind_inputs();
+        }
         Ok(())
     }
     fn edit(&mut self, change: impl FnOnce(&mut Config)) -> io::Result<()> {
@@ -974,9 +1017,15 @@ impl App {
 
     fn menu(&mut self) -> io::Result<bool> {
         let icons = self.flag.is_file();
+        let store = SnapshotStore::load_from_path(&config_dir().join("snapshots.json"))
+            .unwrap_or_else(|e| {
+                log(&format!("读取布局快照失败 {e}"));
+                SnapshotStore::default()
+            });
         let cmd = tray::menu(
             self.hwnd,
-            &self.config.settings,
+            &self.config,
+            &store.snapshots,
             self.hidden,
             icons,
             self.undo.can_undo(),
@@ -993,10 +1042,44 @@ impl App {
             tray::SEARCH => queue(Action::Search),
             tray::TOGGLE => self.toggle_quick_hide(),
             tray::UNDO | tray::REDO => self.history(cmd == tray::REDO)?,
+            tray::SAVE_LAYOUT => {
+                let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+                if let Some(name) = dialog::prompt_text(
+                    windows::Win32::Foundation::HWND(self.hwnd),
+                    t("保存当前布局", "Save Current Layout"),
+                    t("快照名称（可选）", "Snapshot name (optional)"),
+                    "",
+                    dark,
+                ) {
+                    let label = name.trim();
+                    self.capture_layout(if label.is_empty() {
+                        t("布局", "Layout")
+                    } else {
+                        label
+                    })?;
+                }
+            }
+            tray::RESTORE_ALL => self.edit(|c| {
+                groups::restore_all_hidden(c);
+            })?,
+            id if id >= tray::HIDDEN_BASE => {
+                if let Some(path) = self.config.hidden.get(id - tray::HIDDEN_BASE).cloned() {
+                    self.edit(|c| {
+                        groups::restore_hidden_item(c, &path);
+                    })?;
+                }
+            }
+            id if id >= tray::SNAPSHOT_BASE => {
+                if let Some(snapshot) = store.snapshots.get(id - tray::SNAPSHOT_BASE) {
+                    let mut config = self.config.clone();
+                    apply_snapshot(&mut config, snapshot);
+                    self.replace_config(config, false)?;
+                }
+            }
             tray::ARRANGE => {
-                let before = self.config.clone();
+                let mut arranged = self.config.clone();
                 let (area, dpi) = host::primary_work_area();
-                let c = &mut self.config;
+                let c = &mut arranged;
                 let positions =
                     layout::auto_place_fences(c.groups.len() + c.portals.len(), area, dpi);
                 for (slot, bounds) in c
@@ -1008,8 +1091,10 @@ impl App {
                 {
                     *slot = Some(bounds);
                 }
-                if self.config != before {
-                    self.undo.push((before, self.revision));
+                if self.config != arranged {
+                    self.capture_layout(t("自动排列前", "Before auto-arrange"))?;
+                    self.undo
+                        .push((std::mem::replace(&mut self.config, arranged), self.revision));
                     self.rebuild()?;
                 }
             }

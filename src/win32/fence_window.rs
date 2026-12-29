@@ -108,6 +108,7 @@ struct Marquee {
     initial: Vec<usize>,
 }
 struct State {
+    edge_pointer: Option<(i32, i32)>,
     marquee: Option<Marquee>,
     press: Option<TilePress>,
     insertion: Option<usize>,
@@ -142,6 +143,10 @@ impl State {
 
     fn px(&self, v: i32) -> i32 {
         (v * self.dpi as i32 + 48) / 96
+    }
+    fn edge_step(&self, x: i32, y: i32) -> i32 {
+        self.layout
+            .edge_scroll_delta(x, y, self.px(28), self.px(10))
     }
     fn layout(&mut self) {
         let b = self.spec.bounds;
@@ -305,6 +310,7 @@ impl FenceWindow {
             hovered_tile: None,
             selected_tiles: vec![],
             drop_active: false,
+            edge_pointer: None,
             marquee: None,
             press: None,
             insertion: None,
@@ -703,9 +709,26 @@ impl Runtime {
         drop(s);
         self.timer();
     }
+    fn track_edge(&self, x: i32, y: i32) {
+        let mut s = self.state.borrow_mut();
+        let was_scrolling = s.edge_pointer.is_some();
+        let active = s.marquee.is_some() || s.press.as_ref().is_some_and(|p| p.active);
+        s.edge_pointer =
+            (active && s.animation.is_none() && s.edge_step(x, y) != 0).then_some((x, y));
+        if !was_scrolling && s.edge_pointer.is_some() {
+            s.scroll_goal = s.scroll_y;
+            drop(s);
+            self.timer();
+        }
+    }
+
     fn tick(&self, finish: bool) {
         let mut s = self.state.borrow_mut();
         let mut done = false;
+        let mut moved = None;
+        if finish || s.animation.is_some() {
+            s.edge_pointer = None;
+        }
         let mut next = None;
         if let Some(a) = &s.animation {
             let t = if finish {
@@ -723,6 +746,19 @@ impl Runtime {
                 done = true;
             }
         } else {
+            if let Some((x, y)) = s.edge_pointer {
+                let step = s.edge_step(x, y);
+                if step == 0 {
+                    s.edge_pointer = None;
+                } else {
+                    s.scroll_y += step;
+                    s.scroll_goal = s.scroll_y;
+                    if let Some(m) = &mut s.marquee {
+                        m.start.1 -= step;
+                    }
+                    moved = Some((x, y, s.marquee.is_some()));
+                }
+            }
             let delta = s.scroll_goal - s.scroll_y;
             s.scroll_y += if finish {
                 delta
@@ -731,8 +767,15 @@ impl Runtime {
             };
         }
         s.layout();
-        let stop = s.animation.is_none() && s.scroll_y == s.scroll_goal;
+        let stop = s.edge_pointer.is_none() && s.animation.is_none() && s.scroll_y == s.scroll_goal;
         drop(s);
+        if let Some((x, y, marquee)) = moved {
+            if marquee {
+                self.update_marquee(x, y);
+            } else {
+                self.tile_motion(x, y, false);
+            }
+        }
         if stop {
             // SAFETY: 仅取消本窗口的动画计时器。
             unsafe {
@@ -841,7 +884,7 @@ impl Runtime {
         } = &mut *s;
         let Some(m) = marquee else { return };
         m.end = (x, y);
-        *selected_tiles = tiles_in_marquee(layout, m.start, m.end);
+        *selected_tiles = tiles_in_scrolled_marquee(layout, m.start, m.end);
         selected_tiles.extend_from_slice(&m.initial);
         selected_tiles.sort_unstable();
         selected_tiles.dedup();
@@ -922,6 +965,7 @@ impl Runtime {
     }
     fn end_press(&self) {
         let mut s = self.state.borrow_mut();
+        s.edge_pointer = None;
         let marquee = s.marquee.take();
         if s.press.take().is_none() && marquee.is_none() {
             return;
@@ -951,11 +995,13 @@ impl Runtime {
         if s.marquee.is_some() {
             drop(s);
             self.update_marquee(x, y);
+            self.track_edge(x, y);
             return;
         }
         if s.press.is_some() {
             drop(s);
             self.tile_motion(x, y, false);
+            self.track_edge(x, y);
             return;
         }
         let Some(offset) = s.drag else {
