@@ -14,14 +14,18 @@ fn set(hwnd: HWND, key: DWMWINDOWATTRIBUTE, value: u32) -> windows::core::Result
     unsafe { DwmSetWindowAttribute(hwnd, key, (&raw const value).cast(), 4) }
 }
 
+pub fn apply_window_theme(hwnd: HWND, is_dark: bool) {
+    let _ = set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark as u32);
+    let _ = set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
+}
+
 pub fn apply_window_material(
     hwnd: HWND,
     backdrop: BackdropStyle,
     is_dark: bool,
     border_bgr: Option<u32>,
 ) {
-    let _ = set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark as u32);
-    let _ = set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
+    apply_window_theme(hwnd, is_dark);
     if let Some(color) = border_bgr {
         let _ = set(hwnd, DWMWA_BORDER_COLOR, color);
     }

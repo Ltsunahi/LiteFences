@@ -18,7 +18,7 @@ use std::{
     sync::OnceLock,
     time::Instant,
 };
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{self as controls, TTTOOLINFOW, WM_MOUSELEAVE};
 use windows::{
     Win32::{
         Foundation::*,
@@ -88,7 +88,9 @@ pub enum FenceEvent {
         screen_x: i32,
         screen_y: i32,
     },
-    RenameItem(usize, FenceItem),
+    Undo,
+    Redo,
+    RenameItem(usize, PathBuf),
     ChangeIcon(usize, PathBuf),
     ResetIcon(PathBuf),
     Rename(usize),
@@ -198,7 +200,105 @@ impl State {
         self.palette = self.spec.palette();
     }
 }
+// 提示窗口由 Win32 随所属分组一起销毁。只转发可显示提示的鼠标消息。
+struct TileTooltip {
+    hwnd: HWND,
+    owner: HWND,
+    tile: Cell<Option<usize>>,
+}
+impl TileTooltip {
+    fn new(owner: HWND) -> Result<Self> {
+        let init = controls::INITCOMMONCONTROLSEX {
+            dwSize: size_of::<controls::INITCOMMONCONTROLSEX>() as u32,
+            dwICC: controls::ICC_WIN95_CLASSES,
+        };
+        // SAFETY: 初始化结构有效，所属窗口在当前线程创建且仍然存活。
+        let hwnd = unsafe {
+            controls::InitCommonControlsEx(&init).ok()?;
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                controls::TOOLTIPS_CLASSW,
+                None,
+                WS_POPUP | WINDOW_STYLE(controls::TTS_NOPREFIX | controls::TTS_ALWAYSTIP),
+                0,
+                0,
+                0,
+                0,
+                Some(owner),
+                None,
+                None,
+                None,
+            )?
+        };
+        let tip = Self {
+            hwnd,
+            owner,
+            tile: Cell::new(None),
+        };
+        tip.send(controls::TTM_SETMAXTIPWIDTH, 360);
+        tip.text(controls::TTM_ADDTOOLW, "");
+        Ok(tip)
+    }
+    fn send(&self, msg: u32, param: isize) {
+        // SAFETY: 同线程同步发送，调用处提供的结构在调用期间有效。
+        unsafe {
+            SendMessageW(self.hwnd, msg, None, Some(LPARAM(param)));
+        }
+    }
+    fn text(&self, msg: u32, text: &str) {
+        let mut wide = to_wide(text);
+        let info = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            hwnd: self.owner,
+            uId: self.owner.0 as usize,
+            uFlags: controls::TTF_IDISHWND,
+            lpszText: windows::core::PWSTR(wide.as_mut_ptr()),
+            ..Default::default()
+        };
+        self.send(msg, &raw const info as isize);
+    }
+    fn hide(&self) {
+        if self.tile.take().is_some() {
+            self.send(controls::TTM_POP, 0);
+            self.text(controls::TTM_UPDATETIPTEXTW, "");
+        }
+    }
+    fn mouse_move(&self, state: &RefCell<State>, w: WPARAM, l: LPARAM) {
+        let s = state.borrow();
+        let Some(i) = s.hovered_tile.filter(|_| {
+            !s.menu_active
+                && !s.highlighted
+                && !s.drop_active
+                && !s.resizing
+                && s.press.is_none()
+                && s.drag.is_none()
+                && s.marquee.is_none()
+        }) else {
+            drop(s);
+            self.hide();
+            return;
+        };
+        let text = (self.tile.get() != Some(i)).then(|| {
+            let item = &s.spec.items[i];
+            i18n::format_tile_tooltip(&item.label, &item.path.to_string_lossy(), item.is_offline)
+        });
+        drop(s);
+        if let Some(text) = text {
+            self.tile.set(Some(i));
+            self.text(controls::TTM_UPDATETIPTEXTW, &text);
+        }
+        let event = MSG {
+            hwnd: self.owner,
+            message: WM_MOUSEMOVE,
+            wParam: w,
+            lParam: l,
+            ..Default::default()
+        };
+        self.send(controls::TTM_RELAYEVENT, &raw const event as isize);
+    }
+}
 struct Runtime {
+    tooltip: Option<TileTooltip>,
     hwnd: HWND,
     state: RefCell<State>,
     surface: RefCell<Option<FenceSurface>>,
@@ -357,6 +457,9 @@ impl FenceWindow {
         let id = state.spec.id;
         let window = Self {
             inner: Rc::new(Runtime {
+                tooltip: TileTooltip::new(hwnd)
+                    .inspect_err(|e| crate::app::log(&format!("创建图标提示失败 {e}")))
+                    .ok(),
                 hwnd,
                 state: RefCell::new(state),
                 surface: RefCell::new(Some(surface)),
@@ -387,6 +490,7 @@ impl FenceWindow {
                 {
                     s.drop_active = active;
                     std::mem::drop(s);
+                    rt.hide_tooltip();
                     rt.hover(false);
                     rt.invalidate();
                 }
@@ -489,12 +593,23 @@ impl FenceWindow {
         s.hovered_tile = None;
         s.layout();
         drop(s);
+        self.inner.hide_tooltip();
         if let Ok(mut surface) = self.inner.surface.try_borrow_mut()
             && let Some(surface) = surface.as_mut()
         {
             surface.clear_icons();
         }
         self.inner.invalidate();
+    }
+    pub fn item_label(&self, path: &Path) -> Option<String> {
+        self.inner
+            .state
+            .borrow()
+            .spec
+            .items
+            .iter()
+            .find(|item| item.path == path)
+            .map(|item| item.label.clone())
     }
     pub fn update_item(&self, path: &Path, label: &str, custom_icon: Option<&str>) {
         let mut s = self.inner.state.borrow_mut();
@@ -507,6 +622,7 @@ impl FenceWindow {
         label.clone_into(&mut item.label);
         item.custom_icon = custom_icon.map(PathBuf::from);
         drop(s);
+        self.inner.hide_tooltip();
         if let Some(surface) = self.inner.surface.borrow_mut().as_mut() {
             surface.invalidate_icon(path);
         }
@@ -554,12 +670,33 @@ impl Runtime {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
+    fn hide_tooltip(&self) {
+        if let Some(tip) = &self.tooltip {
+            tip.hide();
+        }
+    }
     fn material(&self) {
         let (style, dark) = {
             let s = self.state.borrow();
             (s.spec.settings.backdrop, s.palette.is_dark)
         };
         dwm::apply_window_material(self.hwnd, style, dark, None);
+        if let Some(tip) = &self.tooltip {
+            tip.hide();
+            // SAFETY: 提示窗口属于当前线程，主题名为静态宽字符串。
+            unsafe {
+                let _ = controls::SetWindowTheme(
+                    tip.hwnd,
+                    if dark {
+                        w!("DarkMode_Explorer")
+                    } else {
+                        w!("Explorer")
+                    },
+                    None,
+                );
+            }
+            dwm::apply_window_theme(tip.hwnd, dark);
+        }
         theme::enable_native_dark_menus(dark);
     }
     fn paint(&self) -> Result<()> {
@@ -925,6 +1062,7 @@ impl Runtime {
                 if s.highlighted != active {
                     s.highlighted = active;
                     drop(s);
+                    rt.hide_tooltip();
                     rt.hover(false);
                     rt.invalidate();
                 }
@@ -989,6 +1127,8 @@ impl Runtime {
         let portal = s.spec.is_portal;
         // SAFETY: 只查询当前线程输入队列中的修饰键。
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        // SAFETY: 只查询本线程的 Shift 状态。
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let paths = || {
             s.selected_tiles
                 .iter()
@@ -996,6 +1136,18 @@ impl Runtime {
                 .collect()
         };
         let event = match key {
+            VK_A if ctrl => {
+                s.selected_tiles = (0..s.spec.items.len()).collect();
+                self.invalidate();
+                return true;
+            }
+            VK_F2 => match s.selected_tiles.as_slice() {
+                [] => FenceEvent::Rename(id),
+                &[i] if !portal => FenceEvent::RenameItem(id, s.spec.items[i].path.clone()),
+                _ => return false,
+            },
+            VK_Z if ctrl && !shift => FenceEvent::Undo,
+            VK_Y | VK_Z if ctrl => FenceEvent::Redo,
             VK_BACK if portal && s.spec.can_go_up => FenceEvent::GoUp(id),
             VK_C if ctrl && current.is_some() => FenceEvent::CopyPaths(paths()),
             VK_DELETE if !portal && current.is_some() => FenceEvent::RemoveItems(id, paths()),
@@ -1007,8 +1159,7 @@ impl Runtime {
                     self.open(id, item, portal);
                     return true;
                 }
-                // SAFETY: 查询当前消息对应的 Shift 状态。
-                if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+                if shift {
                     FenceEvent::RunAsAdmin(item.path)
                 } else {
                     FenceEvent::RevealInExplorer(item.path)
@@ -1218,6 +1369,13 @@ impl Runtime {
         }
     }
     fn menu(&self, x: i32, y: i32, anchor: Option<POINT>) {
+        self.state.borrow_mut().menu_active = true;
+        self.hover(false);
+        self.show_menu(x, y, anchor);
+        self.state.borrow_mut().menu_active = false;
+        self.hover(false);
+    }
+    fn show_menu(&self, x: i32, y: i32, anchor: Option<POINT>) {
         let s = self.state.borrow();
         let id = s.spec.id;
         let portal = s.spec.is_portal;
@@ -1450,7 +1608,7 @@ impl Runtime {
                 4 => (self.emit)(FenceEvent::CopyPaths(paths)),
                 5 => (self.emit)(FenceEvent::ShowProperties(item.path)),
                 6 => (self.emit)(FenceEvent::RemoveItems(id, paths)),
-                7 => (self.emit)(FenceEvent::RenameItem(id, item)),
+                7 => (self.emit)(FenceEvent::RenameItem(id, item.path)),
                 8 => (self.emit)(FenceEvent::ChangeIcon(id, item.path)),
                 9 => (self.emit)(FenceEvent::ResetIcon(item.path)),
                 value if !portal && value >= NEW_GROUP as i32 => {
@@ -1537,6 +1695,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     else {
         return default();
     };
+    if matches!(
+        msg,
+        WM_MOUSELEAVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_KEYDOWN
+            | WM_MOUSEWHEEL
+            | WM_CANCELMODE
+            | WM_ENTERSIZEMOVE
+            | WM_SHOWWINDOW
+    ) {
+        rt.hide_tooltip();
+    }
     let x = l.0 as i16 as i32;
     let y = (l.0 >> 16) as i16 as i32;
     match msg {
@@ -1647,6 +1820,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
             rt.mouse_move(x, y);
+            if let Some(tip) = &rt.tooltip {
+                tip.mouse_move(&rt.state, w, l);
+            }
             rt.hover(true);
         }
         WM_TIMER if w.0 == HOVER_CHECK_TIMER => rt.hover(false),
@@ -1700,11 +1876,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_RBUTTONUP => {
-            rt.state.borrow_mut().menu_active = true;
-            rt.hover(false);
             rt.menu(x, y, None);
-            rt.state.borrow_mut().menu_active = false;
-            rt.hover(false);
         }
         WM_MOUSEWHEEL => {
             let mut s = rt.state.borrow_mut();

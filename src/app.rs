@@ -189,6 +189,8 @@ struct App {
     windows: Rc<RefCell<Vec<FenceWindow>>>,
     generation: usize,
     dirs: Vec<PathBuf>,
+    watcher: Option<watcher::DesktopWatcher>,
+    watched_dirs: Vec<PathBuf>,
     desktop: HashSet<String>,
     mouse_hook: Option<hooks::MouseHook>,
     // 同一次导入内的普通编辑保留实时设置与使用次数，跨导入撤销则恢复完整快照。
@@ -392,7 +394,26 @@ impl App {
         }
         Ok(())
     }
+    fn sync_watcher(&mut self) {
+        let dirs: Vec<_> = self
+            .dirs
+            .iter()
+            .cloned()
+            .chain(self.config.portals.iter().map(|p| PathBuf::from(&p.dir)))
+            .collect();
+        if self.watcher.is_some() && self.watched_dirs == dirs {
+            return;
+        }
+        match watcher::DesktopWatcher::start(self.hwnd, dirs.clone()) {
+            Ok(watcher) => {
+                self.watcher = Some(watcher);
+                self.watched_dirs = dirs;
+            }
+            Err(e) => log(&format!("启动目录监听失败 {e}")),
+        }
+    }
     fn refresh(&mut self) -> io::Result<()> {
+        self.sync_watcher();
         self.refresh_desktop()?;
         for i in 0..self.dirs.len() {
             self.portal(i)?;
@@ -645,6 +666,7 @@ impl App {
             self.generation = generation;
             self.config = before;
             self.dirs = dirs;
+            self.sync_watcher();
             return Err(e);
         }
         drop(old);
@@ -781,7 +803,12 @@ impl App {
                     })?;
                 }
             }
-            RenameItem(id, item) => {
+            Undo => self.history(false)?,
+            Redo => self.history(true)?,
+            RenameItem(id, path) => {
+                let Some(label) = self.windows.borrow()[id].item_label(&path) else {
+                    return Ok(());
+                };
                 let owner = self.windows.borrow()[id].hwnd();
                 let s = &self.config.settings;
                 let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
@@ -789,10 +816,10 @@ impl App {
                     owner,
                     t("重命名", "Rename"),
                     t("输入新名称", "Enter a new name"),
-                    &item.label,
+                    &label,
                     dark,
                 ) {
-                    self.edit_item(&item.path, |c, p| groups::set_item_name(c, p, name))?;
+                    self.edit_item(&path, |c, p| groups::set_item_name(c, p, name))?;
                 }
             }
             ChangeIcon(id, path) => {
@@ -954,18 +981,21 @@ impl App {
                 let i = id - n;
                 if path.parent() == Some(&self.dirs[i]) {
                     self.dirs[i] = path;
+                    self.sync_watcher();
                     self.portal(i)?;
                 }
             }
             GoRoot(id) => {
                 let i = id - n;
                 self.dirs[i] = PathBuf::from(&self.config.portals[i].dir);
+                self.sync_watcher();
                 self.portal(i)?;
             }
             GoUp(id) => {
                 let i = id - n;
                 if self.dirs[i] != Path::new(&self.config.portals[i].dir) {
                     self.dirs[i].pop();
+                    self.sync_watcher();
                     self.portal(i)?;
                 }
             }
@@ -1294,7 +1324,7 @@ impl App {
                 }
             }
             Action::DesktopChanged => {
-                self.refresh_desktop()?;
+                self.refresh()?;
                 if let Some(search) = self.search.as_mut() {
                     search.refresh(&self.config, &self.windows.borrow())?;
                 }
@@ -1374,9 +1404,6 @@ pub fn run(reset: bool) -> io::Result<()> {
     }
     let controller = Controller::create()?;
     let hwnd = controller.0;
-    let _watcher = watcher::DesktopWatcher::start(hwnd)
-        .map_err(|e| log(&format!("启动桌面监听失败 {e}")))
-        .ok();
     let mut app = App {
         search: None,
         cache: Rc::new(RefCell::new(IconCache::load(
@@ -1394,6 +1421,8 @@ pub fn run(reset: bool) -> io::Result<()> {
         windows: Default::default(),
         generation: 0,
         desktop: Default::default(),
+        watcher: None,
+        watched_dirs: Vec::new(),
         dirs: config
             .portals
             .iter()
@@ -1443,10 +1472,13 @@ pub fn run(reset: bool) -> io::Result<()> {
         if !editing
             && msg.message == WM_KEYDOWN
             && matches!(msg.wParam, 0x59 | 0x5a)
+            && !app.windows.borrow().iter().any(|win| win.hwnd().0 == msg.hwnd)
             // SAFETY: 查询本线程当前按键状态。
             && unsafe { GetKeyState(VK_CONTROL as i32) } < 0
         {
-            queue(Action::History(msg.wParam == 0x59));
+            // SAFETY: 查询本线程当前按键状态。
+            let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+            queue(Action::History(msg.wParam == 0x59 || shift));
         } else if !handled {
             // SAFETY: 原样分派刚取出的消息。
             unsafe {

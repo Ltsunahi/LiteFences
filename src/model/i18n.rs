@@ -54,6 +54,15 @@ pub fn t<'a>(zh: &'a str, en: &'a str) -> &'a str {
     if is_english() { en } else { zh }
 }
 
+pub fn format_tile_tooltip(label: &str, path: &str, is_offline: bool) -> String {
+    let suffix = if is_offline {
+        t(" [离线]", " [Offline]")
+    } else {
+        ""
+    };
+    format!("{label}\r\n{path}{suffix}")
+}
+
 pub fn new_group_and_move() -> &'static str {
     t("新建分组并移入…", "New Group & Move Here...")
 }
@@ -61,6 +70,26 @@ pub fn new_group_and_move() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tooltip_preserves_label_and_path() {
+        assert_eq!(
+            format_tile_tooltip("A&B 文档", r"C:\工作\a.txt", false),
+            "A&B 文档\r\nC:\\工作\\a.txt"
+        );
+    }
+
+    #[test]
+    fn tooltip_localizes_offline_suffix() {
+        let previous = LANGUAGE.load(Ordering::Relaxed);
+        set_language("zh");
+        let zh = format_tile_tooltip("文件", "path", true);
+        set_language("en");
+        let en = format_tile_tooltip("File", "path", true);
+        LANGUAGE.store(previous, Ordering::Relaxed);
+        assert_eq!(zh, "文件\r\npath [离线]");
+        assert_eq!(en, "File\r\npath [Offline]");
+    }
+
     #[test]
     fn language_resolution() {
         for chinese in [true, false] {

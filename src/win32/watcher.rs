@@ -1,6 +1,8 @@
 use super::{shell, to_wide};
 use std::{
+    collections::HashSet,
     io,
+    path::PathBuf,
     ptr::null,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -18,8 +20,21 @@ pub struct DesktopWatcher {
 }
 
 impl DesktopWatcher {
-    pub fn start(hwnd: HWND) -> io::Result<Self> {
-        let paths: Vec<_> = shell::desktop_dirs().map(to_wide).collect();
+    pub fn start(hwnd: HWND, extra_dirs: Vec<PathBuf>) -> io::Result<Self> {
+        // 桌面优先，另为停止事件预留等待槽位。
+        let mut seen = HashSet::new();
+        let paths = shell::desktop_dirs()
+            .chain(extra_dirs)
+            .filter(|p| {
+                seen.insert(
+                    crate::model::groups::key(&p.to_string_lossy())
+                        .trim_end_matches('\\')
+                        .to_owned(),
+                )
+            })
+            .take(60)
+            .map(to_wide)
+            .collect();
         // SAFETY: 创建匿名手动复位事件，由 Drop 在工作线程退出后关闭。
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {
@@ -60,15 +75,16 @@ fn watch(hwnd: HWND, stop: HANDLE, paths: Vec<Vec<u16>>) {
         if h != INVALID_HANDLE_VALUE {
             handles.push(h);
         } else {
-            crate::app::log(&format!("桌面监听失败 {}", io::Error::last_os_error()));
+            crate::app::log(&format!("目录监听失败 {}", io::Error::last_os_error()));
         }
     }
-    let mut deadline: Option<Instant> = None;
+    // 注册完成后合并补刷一次，覆盖切换监听期间及旧线程防抖中的变更。
+    let mut deadline = Some(Instant::now() + QUIET);
     loop {
         let timeout = deadline.map_or(INFINITE, |t| {
             t.saturating_duration_since(Instant::now()).as_millis() as u32
         });
-        // SAFETY: 数组包含停止事件及至多两个有效的通知句柄。
+        // SAFETY: 数组包含停止事件及至多 60 个有效的通知句柄。
         let result =
             unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, timeout) };
         match result {
