@@ -147,6 +147,43 @@ impl SearchKey {
     }
 }
 
+/// 按显示顺序查找，单字符在同一优先级内循环。
+pub fn find_typeahead_match(labels: &[&str], query: &str, current: Option<usize>) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+    let q = query.to_lowercase();
+    let current = current.filter(|&i| i < labels.len() && query.chars().count() == 1);
+    let rank = |label: &str| {
+        let key = SearchKey::new(label, label);
+        let initials = q.is_ascii()
+            && q.len() <= key.syllables.len()
+            && q.bytes().zip(&key.syllables).all(|(initial, readings)| {
+                readings
+                    .split(',')
+                    .any(|word| word.as_bytes().first() == Some(&initial))
+            });
+        if key.name.starts_with(&q) || initials {
+            Some(0)
+        } else if key.name.contains(&q) || key.matches_normalized(&q) {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let active = current.and_then(|i| rank(labels[i]));
+    labels
+        .iter()
+        .enumerate()
+        .filter_map(|(i, label)| {
+            let priority = rank(label)?;
+            let wrapped = active == Some(priority) && current.is_some_and(|index| i <= index);
+            Some((priority, wrapped, i))
+        })
+        .min()
+        .map(|(_, _, i)| i)
+}
+
 /// 优先精确名、前缀和子串，再按启动次数及最近使用时间排序。
 pub fn quick_matches<'a>(
     query: &str,
@@ -171,6 +208,32 @@ pub fn quick_matches<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typeahead_prefix_and_fallback() {
+        let labels = ["My Apple", "Application", "项目文件", "文件夹", "重庆"];
+        assert_eq!(find_typeahead_match(&labels, "APP", None), Some(1));
+        assert_eq!(find_typeahead_match(&labels, "ple", None), Some(0));
+        assert_eq!(find_typeahead_match(&labels, "Wj", None), Some(3));
+        assert_eq!(find_typeahead_match(&labels, "cq", None), Some(4));
+        assert_eq!(find_typeahead_match(&labels, "qing", None), Some(4));
+        assert_eq!(find_typeahead_match(&labels, "xyz", None), None);
+        assert_eq!(find_typeahead_match(&labels, "", None), None);
+        assert_eq!(find_typeahead_match(&[], "a", Some(0)), None);
+    }
+
+    #[test]
+    fn typeahead_cycles() {
+        let labels = ["Apple", "Beta", "Apricot"];
+        assert_eq!(find_typeahead_match(&labels, "a", Some(0)), Some(2));
+        assert_eq!(find_typeahead_match(&labels, "A", Some(2)), Some(0));
+        assert_eq!(find_typeahead_match(&labels, "ap", Some(0)), Some(0));
+        assert_eq!(find_typeahead_match(&labels, "a", Some(9)), Some(0));
+        assert_eq!(
+            find_typeahead_match(&["文件", "文档"], "文", Some(0)),
+            Some(1)
+        );
+    }
+
     #[test]
     fn grouping() {
         let rules = [".pdf".into(), "Report".into()];

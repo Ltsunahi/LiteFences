@@ -397,6 +397,12 @@ fn tiles_in_rect(layout: &FenceLayout, rect: RectI) -> Vec<usize> {
         .collect()
 }
 
+/// 取两个端点之间落在列表内的闭区间。
+pub fn select_range(anchor: usize, target: usize, len: usize) -> Vec<usize> {
+    let end = anchor.max(target).saturating_add(1).min(len);
+    (anchor.min(target)..end).collect()
+}
+
 pub fn move_selection(
     layout: &FenceLayout,
     current: Option<usize>,
@@ -421,6 +427,16 @@ pub fn move_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn range_selection() {
+        assert_eq!(select_range(1, 3, 5), [1, 2, 3]);
+        assert_eq!(select_range(3, 1, 5), [1, 2, 3]);
+        assert_eq!(select_range(2, 2, 5), [2]);
+        assert_eq!(select_range(usize::MAX, 2, 4), [2, 3]);
+        assert!(select_range(4, 7, 4).is_empty());
+        assert!(select_range(0, 0, 0).is_empty());
+    }
+
     #[test]
     fn back_button_scales_and_excludes_edges() {
         for dpi in [96, 120, 144, 192] {

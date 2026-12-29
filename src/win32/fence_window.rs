@@ -9,6 +9,7 @@ use crate::model::i18n::{self, t};
 use crate::model::{
     config::{FenceBounds, SettingsSection},
     layout::*,
+    rules::find_typeahead_match,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::OnceLock,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows::Win32::UI::Controls::{self as controls, TTTOOLINFOW, WM_MOUSELEAVE};
 use windows::{
@@ -152,6 +153,10 @@ struct State {
     menu_button_hovered: bool,
     hovered_tile: Option<usize>,
     selected_tiles: Vec<usize>,
+    selection_anchor: Option<usize>,
+    typeahead: String,
+    typeahead_at: Instant,
+    high_surrogate: Option<u16>,
     drop_active: bool,
     drag: Option<POINT>,
     resizing: bool,
@@ -195,6 +200,21 @@ impl State {
             self.scroll_y = self.layout.scroll_y;
             self.scroll_goal = self.scroll_goal.clamp(0, self.layout.max_scroll);
         }
+    }
+    fn select_visible(&mut self, i: usize) {
+        let tile = self.layout.tiles[i];
+        let v = self.layout.viewport;
+        let offset = if tile.y < v.y || tile.height > v.height {
+            tile.y - v.y
+        } else {
+            (tile.bottom() - v.bottom()).max(0)
+        };
+        self.scroll_y = (self.layout.scroll_y + offset).clamp(0, self.layout.max_scroll);
+        self.scroll_goal = self.scroll_y;
+        self.selected_tiles = vec![i];
+        self.hovered_tile = None;
+        self.selection_anchor = Some(i);
+        self.layout();
     }
     fn apply_theme(&mut self) {
         self.palette = self.spec.palette();
@@ -440,6 +460,10 @@ impl FenceWindow {
             menu_button_hovered: false,
             hovered_tile: None,
             selected_tiles: vec![],
+            selection_anchor: None,
+            typeahead: String::new(),
+            typeahead_at: Instant::now(),
+            high_surrogate: None,
             drop_active: false,
             edge_pointer: None,
             marquee: None,
@@ -571,6 +595,10 @@ impl FenceWindow {
             s.scroll_goal = 0;
         }
         // 目录变化可能改变图标顺序，按路径保留仍存在的选中项。
+        s.selection_anchor = s
+            .selection_anchor
+            .and_then(|i| s.spec.items.get(i))
+            .and_then(|anchor| spec.items.iter().position(|item| item.path == anchor.path));
         let selected: std::collections::HashSet<_> = s
             .selected_tiles
             .iter()
@@ -1086,10 +1114,65 @@ impl Runtime {
         self.invalidate();
     }
 
+    fn type_char(&self, unit: u16) {
+        // SAFETY: 仅查询当前输入队列中的修饰键。
+        if unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 || GetKeyState(VK_MENU.0 as i32) < 0 } {
+            return;
+        }
+        let mut s = self.state.borrow_mut();
+        if s.layout.tiles.is_empty() || s.marquee.is_some() || s.press.is_some() || s.drag.is_some()
+        {
+            return;
+        }
+        let now = Instant::now();
+        if now.duration_since(s.typeahead_at) > Duration::from_millis(900) {
+            s.typeahead.clear();
+            s.high_surrogate = None;
+        }
+        // Unicode 窗口按 UTF-16 码元接收 WM_CHAR。
+        let high = s.high_surrogate.take();
+        let ch = match unit {
+            0xd800..=0xdbff => {
+                s.high_surrogate = Some(unit);
+                s.typeahead_at = now;
+                return;
+            }
+            0xdc00..=0xdfff => char::decode_utf16(high.into_iter().chain([unit]))
+                .next()
+                .and_then(|r| r.ok()),
+            _ => char::from_u32(unit.into()),
+        };
+        let Some(ch) = ch.filter(|c| !c.is_control()) else {
+            return;
+        };
+        s.typeahead_at = now;
+        // 连按同一字母保持单字符查询，依次跳到下一项。
+        if !s.typeahead.eq_ignore_ascii_case(&ch.to_string()) {
+            s.typeahead.push(ch);
+        }
+        let labels: Vec<_> = s
+            .spec
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        if let Some(i) =
+            find_typeahead_match(&labels, &s.typeahead, s.selected_tiles.last().copied())
+        {
+            s.select_visible(i);
+            drop(s);
+            self.invalidate();
+        }
+    }
+
     fn key_down(&self, key: VIRTUAL_KEY) -> bool {
         if key == VK_ESCAPE {
             self.end_press();
-            self.state.borrow_mut().selected_tiles.clear();
+            let mut s = self.state.borrow_mut();
+            s.selected_tiles.clear();
+            s.selection_anchor = None;
+            s.typeahead.clear();
+            drop(s);
             self.invalidate();
             return true;
         }
@@ -1107,18 +1190,8 @@ impl Runtime {
         let current = s.selected_tiles.last().copied();
         if let Some((dx, dy)) = direction {
             if let Some(i) = move_selection(&s.layout, current, dx, dy) {
-                let tile = s.layout.tiles[i];
-                let v = s.layout.viewport;
-                let offset = if tile.y < v.y || tile.height > v.height {
-                    tile.y - v.y
-                } else {
-                    (tile.bottom() - v.bottom()).max(0)
-                };
-                s.scroll_y = (s.layout.scroll_y + offset).clamp(0, s.layout.max_scroll);
-                s.scroll_goal = s.scroll_y;
-                s.selected_tiles = vec![i];
-                s.hovered_tile = None;
-                s.layout();
+                s.typeahead.clear();
+                s.select_visible(i);
                 self.invalidate();
             }
             return true;
@@ -1267,6 +1340,7 @@ impl Runtime {
     }
     fn click(&self, x: i32, y: i32, double: bool) {
         let mut s = self.state.borrow_mut();
+        s.typeahead.clear();
         let id = s.spec.id;
         match s.layout.hit_test(x, y) {
             HitTarget::Header if s.over_back(x, y) => {
@@ -1312,6 +1386,22 @@ impl Runtime {
             HitTarget::Tile(i) => {
                 // SAFETY: 查询当前输入队列中的 Ctrl 状态。
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                // SAFETY: 查询当前输入队列中的 Shift 状态。
+                if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+                    let range =
+                        select_range(s.selection_anchor.unwrap_or(0), i, s.spec.items.len());
+                    if ctrl {
+                        s.selected_tiles.extend(range);
+                        s.selected_tiles.sort_unstable();
+                        s.selected_tiles.dedup();
+                    } else {
+                        s.selected_tiles = range;
+                    }
+                    drop(s);
+                    self.invalidate();
+                    return;
+                }
+                s.selection_anchor = Some(i);
                 let selected = s.selected_tiles.iter().position(|&v| v == i);
                 if ctrl && let Some(k) = selected {
                     s.selected_tiles.remove(k);
@@ -1342,6 +1432,7 @@ impl Runtime {
                 // SAFETY: 仅在按下时读取 Ctrl，回拖时沿用初始选区。
                 if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
                     s.selected_tiles.clear();
+                    s.selection_anchor = None;
                 }
                 s.scroll_goal = s.scroll_y;
                 s.hovered_tile = None;
@@ -1702,6 +1793,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             | WM_LBUTTONDBLCLK
             | WM_RBUTTONDOWN
             | WM_RBUTTONUP
+            | WM_MBUTTONUP
+            | WM_CHAR
             | WM_KEYDOWN
             | WM_MOUSEWHEEL
             | WM_CANCELMODE
@@ -1836,6 +1929,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             s.menu_button_hovered = false;
             drop(s);
             rt.invalidate();
+        }
+        WM_CHAR => rt.type_char(w.0 as u16),
+        WM_MBUTTONUP => {
+            let s = rt.state.borrow();
+            if let HitTarget::Tile(i) = s.layout.hit_test(x, y) {
+                let path = s.spec.items[i].path.clone();
+                drop(s);
+                (rt.emit)(FenceEvent::RevealInExplorer(path));
+            }
         }
         WM_KEYDOWN if rt.key_down(VIRTUAL_KEY(w.0 as u16)) => {}
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
