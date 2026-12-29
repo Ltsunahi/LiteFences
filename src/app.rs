@@ -442,10 +442,11 @@ impl App {
         items: Vec<FenceItem>,
         can_go_up: bool,
     ) -> io::Result<()> {
-        let color = if let Some(group) = self.config.groups.get(id) {
-            &group.color
+        let (color, opacity_override) = if let Some(group) = self.config.groups.get(id) {
+            (&group.color, group.opacity)
         } else {
-            &self.config.portals[id - self.config.groups.len()].color
+            let portal = &self.config.portals[id - self.config.groups.len()];
+            (&portal.color, portal.opacity)
         };
         let spec = FenceSpec {
             is_default: groups::fallback_index(&self.config) == Some(id),
@@ -455,6 +456,7 @@ impl App {
                 io::Error::other(t("没有可用桌面工作区", "No desktop work area available"))
             })?,
             rolled_up,
+            opacity_override,
             items,
             can_go_up,
             is_portal: id >= self.config.groups.len(),
@@ -882,6 +884,21 @@ impl App {
             CopyPaths(paths) => {
                 shell::copy_paths_to_clipboard(&paths);
             }
+            SetOpacity(id, opacity) => {
+                let before = self.config.clone();
+                if id < n {
+                    self.config.groups[id].opacity = opacity;
+                } else {
+                    self.config.portals[id - n].opacity = opacity;
+                }
+                if before != self.config {
+                    self.undo.push((before, self.revision));
+                    if let Some(window) = self.windows.borrow().get(id) {
+                        window.set_opacity(opacity);
+                    }
+                    self.save();
+                }
+            }
             Geometry {
                 id,
                 bounds,
@@ -1089,6 +1106,23 @@ impl App {
                 self.update_rx
                     .get_or_insert_with(|| update::check(self.hwnd));
             }
+            tray::FOLD_ALL | tray::EXPAND_ALL => {
+                let rolled_up = cmd == tray::FOLD_ALL;
+                let before = self.config.clone();
+                for group in &mut self.config.groups {
+                    group.collapsed = rolled_up;
+                }
+                for portal in &mut self.config.portals {
+                    portal.collapsed = rolled_up;
+                }
+                for window in self.windows.borrow().iter() {
+                    window.set_rolled_up(rolled_up);
+                }
+                if before != self.config {
+                    self.undo.push((before, self.revision));
+                    self.save();
+                }
+            }
             tray::LOCK_LAYOUT => s.locked = !s.locked,
             tray::IGNORE_FULLSCREEN => s.ignore_fullscreen = !s.ignore_fullscreen,
             tray::HOVER => s.hover_unroll = !s.hover_unroll,
@@ -1153,6 +1187,7 @@ impl App {
                         bounds: None,
                         collapsed: false,
                         color: None,
+                        opacity: None,
                     });
                     self.dirs.push(dir);
                     self.rebuild()?;

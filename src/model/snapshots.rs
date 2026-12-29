@@ -77,6 +77,7 @@ mod tests {
                 bounds,
                 collapsed: true,
                 color: None,
+                opacity: None,
             }],
             ..Config::default()
         }

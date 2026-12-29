@@ -90,6 +90,8 @@ pub fn set_autostart(enabled: bool) -> bool {
     }
 }
 
+pub const FOLD_ALL: usize = 74;
+pub const EXPAND_ALL: usize = 75;
 pub const LOCK_LAYOUT: usize = 72;
 pub const IGNORE_FULLSCREEN: usize = 73;
 pub const SAVE_LAYOUT: usize = 70;
@@ -217,6 +219,8 @@ pub(crate) fn menu(
         item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
         item(m, NEW, t("新建分组", "New fence"), false);
         item(m, PORTAL, t("添加文件夹入口…", "Add folder portal…"), false);
+        item(m, FOLD_ALL, t("全部折叠", "Fold All Fences"), false);
+        item(m, EXPAND_ALL, t("全部展开", "Expand All Fences"), false);
         item(m, ARRANGE, t("自动排列分组", "Auto-arrange fences"), false);
         if let Some(sub) = popup(m, t("布局快照", "Layout Snapshots"), true) {
             item(
@@ -275,12 +279,7 @@ pub(crate) fn menu(
             m,
             t("透明度", "Opacity"),
             60,
-            [
-                t("通透", "Translucent"),
-                t("均衡", "Balanced"),
-                t("磨砂", "Frosted"),
-                t("实感", "Solid"),
-            ],
+            crate::model::i18n::opacity_labels(),
             OPACITIES
                 .iter()
                 .position(|&v| v == s.fence_opacity)

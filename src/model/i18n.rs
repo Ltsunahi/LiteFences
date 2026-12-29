@@ -3,6 +3,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const LANGUAGES: [&str; 3] = ["auto", "zh", "en"];
 static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
+pub fn opacity_labels() -> [&'static str; 4] {
+    [
+        t("通透", "Translucent"),
+        t("均衡", "Balanced"),
+        t("磨砂", "Frosted"),
+        t("实感", "Solid"),
+    ]
+}
+
 pub fn language_index(lang: &str) -> usize {
     LANGUAGES
         .iter()

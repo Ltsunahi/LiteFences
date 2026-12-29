@@ -51,12 +51,22 @@ pub struct FenceSpec {
     /// 始终传入展开时的尺寸。
     pub bounds: FenceBounds,
     pub rolled_up: bool,
+    pub opacity_override: Option<f32>,
     pub items: Vec<FenceItem>,
     pub accent_override: Option<ColorRgba>,
     pub settings: SettingsSection,
 }
+impl FenceSpec {
+    fn palette(&self) -> FluentPalette {
+        theme::resolve_palette(
+            self.settings.theme_mode,
+            self.opacity_override.unwrap_or(self.settings.fence_opacity),
+        )
+    }
+}
 #[derive(Debug)]
 pub enum FenceEvent {
+    SetOpacity(usize, Option<f32>),
     DeviceLost,
     ReorderItems {
         id: usize,
@@ -185,8 +195,7 @@ impl State {
         }
     }
     fn apply_theme(&mut self) {
-        let settings = &self.spec.settings;
-        self.palette = theme::resolve_palette(settings.theme_mode, settings.fence_opacity);
+        self.palette = self.spec.palette();
     }
 }
 struct Runtime {
@@ -319,7 +328,7 @@ impl FenceWindow {
             }
         };
         let mut state = State {
-            palette: theme::resolve_palette(spec.settings.theme_mode, spec.settings.fence_opacity),
+            palette: spec.palette(),
             spec,
             expanded_height,
             dpi,
@@ -502,6 +511,16 @@ impl FenceWindow {
             surface.invalidate_icon(path);
         }
         self.inner.invalidate();
+    }
+    pub fn set_opacity(&self, opacity: Option<f32>) {
+        let mut s = self.inner.state.borrow_mut();
+        s.spec.opacity_override = opacity;
+        s.apply_theme();
+        drop(s);
+        self.inner.invalidate();
+    }
+    pub fn set_rolled_up(&self, rolled_up: bool) {
+        self.inner.set_rolled_up(rolled_up);
     }
     pub fn set_settings(&self, settings: SettingsSection) {
         let mut s = self.inner.state.borrow_mut();
@@ -716,12 +735,20 @@ impl Runtime {
         self.animate();
     }
     fn toggle(&self) {
+        let rolled_up = !self.state.borrow().spec.rolled_up;
+        self.set_rolled_up(rolled_up);
+        self.persist();
+    }
+    fn set_rolled_up(&self, rolled_up: bool) {
         let mut s = self.state.borrow_mut();
-        s.spec.rolled_up = !s.spec.rolled_up;
+        let changed = s.spec.rolled_up != rolled_up || s.hover_unrolled;
+        s.spec.rolled_up = rolled_up;
         s.hover_unrolled = false;
         drop(s);
         self.hover(false);
-        self.persist();
+        if !changed {
+            return;
+        }
         self.animate();
     }
     fn animate(&self) {
@@ -1210,6 +1237,7 @@ impl Runtime {
         };
         let can_go_up = portal && s.spec.can_go_up;
         let rules = !portal && !s.spec.is_default;
+        let opacity = s.spec.opacity_override;
         let fold = if s.spec.rolled_up {
             t("展开", "Expand")
         } else {
@@ -1223,6 +1251,8 @@ impl Runtime {
         } else {
             vec![]
         };
+        const OPACITY_BASE: usize = 23;
+        let opacity_at = |i: usize| i.checked_sub(1).map(|j| super::tray::OPACITIES[j]);
         const NEW_GROUP: usize = 30;
         const GROUP_BASE: usize = 31;
         let labels: &[&str] = if item.is_some() {
@@ -1324,6 +1354,14 @@ impl Runtime {
                         t("最常用", "Most used"),
                     ]
                 };
+                let [light, balanced, frosted, solid] = i18n::opacity_labels();
+                let opacity_labels = [
+                    t("跟随全局", "Follow Global"),
+                    light,
+                    balanced,
+                    frosted,
+                    solid,
+                ];
                 for (title, base, entries) in [
                     (
                         t("强调色", "Accent color"),
@@ -1338,13 +1376,18 @@ impl Runtime {
                             t("青色", "Cyan"),
                         ][..],
                     ),
+                    (t("透明度", "Opacity"), OPACITY_BASE, &opacity_labels[..]),
                     (t("排序方式", "Sort by"), 20, &sorts[..]),
                 ] {
                     if let Ok(sub) = CreatePopupMenu() {
                         for (i, label) in entries.iter().enumerate() {
                             let _ = AppendMenuW(
                                 sub,
-                                MF_STRING,
+                                if base == OPACITY_BASE && opacity == opacity_at(i) {
+                                    MF_CHECKED
+                                } else {
+                                    MF_STRING
+                                },
                                 base + i,
                                 windows::core::PCWSTR(to_wide(label).as_ptr()),
                             );
@@ -1437,6 +1480,10 @@ impl Runtime {
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),
                 6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),
+                23..=27 => (self.emit)(FenceEvent::SetOpacity(
+                    id,
+                    opacity_at(cmd as usize - OPACITY_BASE),
+                )),
                 10..=16 => (self.emit)(FenceEvent::Accent(
                     id,
                     [

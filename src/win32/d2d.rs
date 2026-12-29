@@ -100,13 +100,21 @@ pub struct FenceRenderState<'a> {
     pub can_go_up: bool,
     pub dpi: u32,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FontStyle {
+    Normal,
+    Title,
+    Tile,
+    Hint,
+}
+
 pub struct FenceSurface {
     shared: Rc<D2dShared>,
     chain: IDXGISwapChain1,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
     dc: ID2D1DeviceContext,
-    fonts: HashMap<(u32, bool, bool), IDWriteTextFormat>,
+    fonts: HashMap<(u32, FontStyle), IDWriteTextFormat>,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
     size: (u32, u32),
 }
@@ -239,8 +247,8 @@ impl FenceSurface {
     pub(super) fn has_icon(&self, path: &Path) -> bool {
         self.icons.contains_key(path)
     }
-    fn font(&mut self, size: f32, title: bool, label: bool) -> Result<IDWriteTextFormat> {
-        let key = (size.to_bits(), title, label);
+    fn font(&mut self, size: f32, style: FontStyle) -> Result<IDWriteTextFormat> {
+        let key = (size.to_bits(), style);
         if let Some(f) = self.fonts.get(&key) {
             return Ok(f.clone());
         }
@@ -249,7 +257,7 @@ impl FenceSurface {
             let f = self.shared.write.CreateTextFormat(
                 w!("Segoe UI Variable Text"),
                 None,
-                if title {
+                if style == FontStyle::Title {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
                 } else {
                     DWRITE_FONT_WEIGHT_NORMAL
@@ -259,15 +267,18 @@ impl FenceSurface {
                 size,
                 w!("zh-CN"),
             )?;
-            f.SetWordWrapping(if label {
+            f.SetWordWrapping(if style == FontStyle::Tile {
                 DWRITE_WORD_WRAPPING_WRAP
             } else {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             })?;
-            if label {
+            if style == FontStyle::Tile {
                 f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.3, size)?;
             } else {
+                if style == FontStyle::Hint {
+                    f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                }
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             }
             let sign = self.shared.write.CreateEllipsisTrimmingSign(&f)?;
@@ -318,8 +329,8 @@ impl FenceSurface {
         p: &FluentPalette,
         loader: &IconLoader,
     ) -> Result<()> {
-        let label = self.font(15. * d, false, false)?;
-        let badge = self.font(12. * d, true, false)?;
+        let label = self.font(15. * d, FontStyle::Normal)?;
+        let badge = self.font(12. * d, FontStyle::Title)?;
         for row in rows {
             self.cache_icon(&row.path, &mut |path| {
                 loader(path, row.custom_icon.as_deref())
@@ -448,10 +459,15 @@ impl FenceSurface {
         icon_loader: &mut dyn FnMut(&Path) -> Option<IconPixels>,
     ) -> Result<()> {
         let d = state.dpi as f32 / 96.;
-        let title = self.font(13.5 * d, true, false)?;
-        let count = self.font(11.5 * d, false, false)?;
+        let title = self.font(13.5 * d, FontStyle::Title)?;
+        let count = self.font(11.5 * d, FontStyle::Normal)?;
         let scale = layout.tiles.first().map_or(d, |r| r.height as f32 / 88.);
-        let label = self.font(11.5 * scale, false, true)?;
+        let label = self.font(11.5 * scale, FontStyle::Tile)?;
+        let hint = if !state.rolled_up && state.items.is_empty() && layout.viewport.height > 24 {
+            Some(self.font(13. * d, FontStyle::Hint)?)
+        } else {
+            None
+        };
         let visible = || {
             layout
                 .tiles
@@ -611,6 +627,19 @@ impl FenceSurface {
             }
             if !state.rolled_up {
                 dc.PushAxisAlignedClip(&bounds(layout.viewport), D2D1_ANTIALIAS_MODE_ALIASED);
+                if let Some(format) = &hint {
+                    let message = if state.is_portal {
+                        t("文件夹为空", "Folder is empty")
+                    } else {
+                        t("拖入文件到此分组", "Drop files here")
+                    };
+                    text(
+                        message,
+                        format,
+                        bounds(layout.viewport),
+                        p.text_secondary.with_alpha(0.65),
+                    );
+                }
                 for (i, (tile, item)) in visible() {
                     let r = bounds(*tile);
                     if state.insertion == Some(i) {

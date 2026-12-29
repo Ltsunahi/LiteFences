@@ -117,6 +117,8 @@ pub struct GroupEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<FenceBounds>,
 }
 
@@ -124,6 +126,8 @@ pub struct GroupEntry {
 pub struct PortalEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
     pub dir: String,
     #[serde(default)]
     pub name: String,
@@ -321,6 +325,21 @@ mod tests {
         let c: Config = serde_json::from_value(legacy).unwrap();
         assert!(!c.settings.locked);
         assert!(c.settings.ignore_fullscreen);
+    }
+
+    #[test]
+    fn fence_opacity_round_trip() {
+        let mut config: Config = serde_json::from_str(LEGACY).unwrap();
+        assert_eq!(config.groups[0].opacity, None);
+        assert_eq!(config.portals[0].opacity, None);
+        let saved = serde_json::to_value(&config).unwrap();
+        for key in ["groups", "portals"] {
+            assert!(saved[key][0].get("opacity").is_none());
+        }
+        config.groups[0].opacity = Some(0.55);
+        config.portals[0].opacity = Some(0.95);
+        let json = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), config);
     }
 
     #[test]
