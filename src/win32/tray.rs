@@ -1,5 +1,5 @@
 use super::{theme, to_wide};
-use crate::model::i18n::t;
+use crate::model::i18n::{self, t};
 use crate::model::{config::*, layout::Density};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
@@ -90,6 +90,8 @@ pub fn set_autostart(enabled: bool) -> bool {
     }
 }
 
+pub const CHECK_ON_STARTUP: usize = 76;
+pub const CLEAR_HISTORY: usize = 77;
 pub const FOLD_ALL: usize = 74;
 pub const EXPAND_ALL: usize = 75;
 pub const LOCK_LAYOUT: usize = 72;
@@ -258,6 +260,11 @@ pub(crate) fn menu(
         for (id, label, enabled) in [
             (UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo),
             (REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo),
+            (
+                CLEAR_HISTORY,
+                i18n::clear_history(),
+                !config.usage.is_empty(),
+            ),
         ] {
             AppendMenuW(
                 m,
@@ -335,6 +342,12 @@ pub(crate) fn menu(
             CHECK_UPDATE,
             t("检查更新…", "Check for Updates..."),
             false,
+        );
+        item(
+            m,
+            CHECK_ON_STARTUP,
+            i18n::check_on_startup(),
+            s.check_updates,
         );
         item(m, QUIT, t("退出", "Exit"), false);
         let mut p = POINT::default();

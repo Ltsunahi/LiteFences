@@ -1,11 +1,13 @@
 //! 控制器只在外层消息循环处理事件，避免菜单、OLE 等嵌套消息循环重入应用状态。
+mod self_test;
+pub use self_test::run_self_test;
+
 use crate::model::i18n::{self, t};
 use crate::{
     model::{
         config::*,
         groups,
         icon_cache::IconCache,
-        layout,
         snapshots::{SnapshotStore, apply_snapshot},
         undo::UndoStack,
     },
@@ -190,10 +192,16 @@ impl Drop for Controller {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Revision {
+    imports: u64,
+    clears: u64,
+}
+
 struct App {
     search: Option<QuickSearch>,
     cache: Rc<RefCell<IconCache>>,
-    update_rx: Option<std::sync::mpsc::Receiver<Option<update::Release>>>,
+    update_check: Option<update::PendingCheck>,
     save_pending: bool,
     device_lost: bool,
     retry_pending: bool,
@@ -211,8 +219,8 @@ struct App {
     desktop: HashSet<String>,
     mouse_hook: Option<hooks::MouseHook>,
     // 同一次导入内的普通编辑保留实时设置与使用次数，跨导入撤销则恢复完整快照。
-    revision: u64,
-    undo: UndoStack<(Config, u64)>,
+    revision: Revision,
+    undo: UndoStack<(Config, Revision)>,
 }
 fn path_key(p: &Path) -> String {
     groups::key(&p.to_string_lossy())
@@ -634,7 +642,13 @@ impl App {
         if !changed {
             return Ok(());
         }
-        let imported = state.1 != self.revision;
+        let imported = state.1.imports != self.revision.imports;
+        // 跨清空操作只恢复常用记录，保留当前设置和桌面窗口。
+        if !imported && state.1.clears != self.revision.clears {
+            self.revision = state.1;
+            self.config.usage = state.0.usage;
+            return self.save_usage_and_refresh();
+        }
         if !imported {
             state.0.settings = self.config.settings.clone();
             state.0.usage = std::mem::take(&mut self.config.usage);
@@ -693,7 +707,7 @@ impl App {
         self.search = None;
         self.undo.push((before, self.revision));
         if imported {
-            self.revision += 1;
+            self.revision.imports += 1;
             self.apply_settings();
             self.bind_inputs();
         }
@@ -1035,6 +1049,14 @@ impl App {
         }
         Ok(())
     }
+    fn save_usage_and_refresh(&mut self) -> io::Result<()> {
+        self.save();
+        if let Some(search) = self.search.as_mut() {
+            search.refresh(&self.config, &self.windows.borrow())?;
+        }
+        Ok(())
+    }
+
     fn launch(&mut self, p: PathBuf, open: fn(&Path) -> bool) {
         if open(&p) {
             let usage = self.config.usage.entry(path_key(&p)).or_default();
@@ -1104,18 +1126,24 @@ impl App {
     }
 
     fn update_result(&mut self) {
-        let Some(release) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        let Some(result) = self
+            .update_check
+            .as_ref()
+            .and_then(update::PendingCheck::result)
+        else {
             return;
         };
-        self.update_rx = None;
-        let Some(release) = release else {
-            self.message(
-                t(
-                    "无法从 GitHub 获取版本信息，请检查网络或稍后重试。",
-                    "Could not reach GitHub Releases. Check your connection or try again later.",
-                ),
-                MB_ICONWARNING,
+        self.update_check = None;
+        let Some(release) = result.release else {
+            let message = t(
+                "无法从 GitHub 获取版本信息，请检查网络或稍后重试。",
+                "Could not reach GitHub Releases. Check your connection or try again later.",
             );
+            if result.silent {
+                log(message);
+            } else {
+                self.message(message, MB_ICONWARNING);
+            }
             return;
         };
         let tag = release.tag_name;
@@ -1134,7 +1162,12 @@ impl App {
                 );
             }
         } else {
-            self.message(t("已是最新版本", "Already up to date"), MB_ICONINFORMATION);
+            let message = t("已是最新版本", "Already up to date");
+            if result.silent {
+                log(message);
+            } else {
+                self.message(message, MB_ICONINFORMATION);
+            }
         }
     }
 
@@ -1158,8 +1191,21 @@ impl App {
         match cmd {
             tray::HOTKEY => self.change_hotkey(),
             tray::CHECK_UPDATE => {
-                self.update_rx
-                    .get_or_insert_with(|| update::check(self.hwnd));
+                if let Some(check) = &mut self.update_check {
+                    check.request_feedback();
+                } else {
+                    self.update_check = Some(update::check(self.hwnd, false));
+                }
+            }
+            tray::CHECK_ON_STARTUP => {
+                s.check_updates = !s.check_updates;
+                self.save();
+            }
+            tray::CLEAR_HISTORY if !self.config.usage.is_empty() => {
+                self.undo.push((self.config.clone(), self.revision));
+                self.revision.clears += 1;
+                self.config.usage.clear();
+                self.save_usage_and_refresh()?;
             }
             tray::FOLD_ALL | tray::EXPAND_ALL => {
                 let rolled_up = cmd == tray::FOLD_ALL;
@@ -1464,7 +1510,7 @@ pub fn run(reset: bool) -> io::Result<()> {
         cache: Rc::new(RefCell::new(IconCache::load(
             &config_dir().join("icons.bin"),
         ))),
-        update_rx: None,
+        update_check: None,
         save_pending: false,
         device_lost: false,
         retry_pending: false,
@@ -1485,7 +1531,7 @@ pub fn run(reset: bool) -> io::Result<()> {
             .collect(),
         config,
         mouse_hook: None,
-        revision: 0,
+        revision: Revision::default(),
         undo: UndoStack::new(20),
     };
     let initial = app.config.clone();
@@ -1507,6 +1553,9 @@ pub fn run(reset: bool) -> io::Result<()> {
     }
     host::toggle_native_desktop_icons(false, &app.flag);
     app.maintenance();
+    if app.config.settings.check_updates {
+        app.update_check = Some(update::check(hwnd, true));
+    }
     let mut msg = MSG::default();
     let mut pending_desktop = false;
     'pump: loop {
@@ -1575,78 +1624,4 @@ pub fn run(reset: bool) -> io::Result<()> {
     app.save_icons();
     host::toggle_native_desktop_icons(false, &app.flag);
     Ok(())
-}
-
-fn verify_reset(path: &Path, before: &Config) -> bool {
-    let mut config = before.clone();
-    if let Err(e) = reset_layout(path, &mut config) {
-        log(&format!("--reset-layout {e}"));
-        return false;
-    }
-    config.groups[0].bounds.is_some()
-        && load_from_path(path).is_ok_and(|v| v == config)
-        && SnapshotStore::load_from_path(&path.with_file_name("snapshots.json")).is_ok_and(
-            |store| {
-                store.snapshots.first().is_some_and(|snap| {
-                    snap.groups == before.groups && snap.portals == before.portals
-                })
-            },
-        )
-}
-
-pub fn run_self_test(reset: bool) -> i32 {
-    let dir = env::temp_dir().join(format!("litefences-self-test-{}", std::process::id()));
-    let mut c = Config::default();
-    c.groups.push(groups::new_group("其它".into()));
-    let (config, snapshots, icons) = if fs::create_dir(&dir).is_ok() {
-        let path = dir.join("config.json");
-        let config = save_to_path(&path, &c).is_ok() && load_from_path(&path).is_ok_and(|v| v == c);
-
-        let config = config && (!reset || verify_reset(&path, &c));
-        let path = dir.join("snapshots.json");
-        let mut store = SnapshotStore::default();
-        store.capture("自检".into(), 1, &c);
-        let snapshots = store.snapshots.len() == 1
-            && store.save_to_path(&path).is_ok()
-            && SnapshotStore::load_from_path(&path).is_ok_and(|v| v == store);
-
-        let path = dir.join("icons.bin");
-        let mut cache = IconCache::default();
-        let pixels = vec![42; 48 * 48 * 4];
-        cache.put("桌面".into(), 1, 2, pixels.clone());
-        let icons = cache.save(&path).is_ok()
-            && IconCache::load(&path).get("桌面", 1, 2) == Some(pixels.as_slice());
-        let _ = fs::remove_dir_all(&dir);
-        (config, snapshots, icons)
-    } else {
-        (false, false, false)
-    };
-    let language = i18n::resolve_is_english("en", true)
-        && !i18n::resolve_is_english("zh", false)
-        && i18n::resolve_is_english("auto", false)
-        && !i18n::resolve_is_english("auto", true);
-    let version = crate::model::version::is_newer_version("0.3.9", "v0.4.0")
-        && !crate::model::version::is_newer_version("0.4.0", "v0.4.0");
-    let d2d = D2dShared::new().is_ok();
-    let areas = host::enumerate_monitor_work_areas();
-    let monitors = !areas.is_empty()
-        && areas
-            .iter()
-            .all(|(a, d)| a.width > 0 && a.height > 0 && *d > 0);
-    let layout = monitors
-        && areas
-            .iter()
-            .all(|&(a, d)| layout::auto_place_fences(3, a, d).len() == 3);
-    let failures = [
-        config, snapshots, icons, language, version, d2d, monitors, layout,
-    ]
-    .into_iter()
-    .filter(|v| !*v)
-    .count() as i32;
-    let summary = format!(
-        "config={config} reset_layout_requested={reset} d2d={d2d} monitors={monitors} layout={layout} snapshots={snapshots} icons={icons} i18n={language} version={version} failures={failures}"
-    );
-    log(&summary);
-    println!("{summary}");
-    failures
 }

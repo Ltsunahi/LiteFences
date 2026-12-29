@@ -7,6 +7,14 @@ pub fn open_portal_folder() -> &'static str {
     t("在资源管理器中打开", "Open Folder in Explorer")
 }
 
+pub fn check_on_startup() -> &'static str {
+    t("启动时检查更新", "Check Updates on Startup")
+}
+
+pub fn clear_history() -> &'static str {
+    t("清空常用记录", "Clear Frequent History")
+}
+
 pub fn quick_search_hint() -> &'static str {
     t(
         "常用和最近使用 · 搜索名称、拼音或扩展名",
@@ -90,13 +98,20 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_localizes_offline_suffix() {
+    fn localizes_offline_suffix_and_tray_commands() {
         let previous = LANGUAGE.load(Ordering::Relaxed);
         set_language("zh");
+        let zh_commands = (check_on_startup(), clear_history());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
+        let en_commands = (check_on_startup(), clear_history());
         let en = format_tile_tooltip("File", "path", true);
         LANGUAGE.store(previous, Ordering::Relaxed);
+        assert_eq!(zh_commands, ("启动时检查更新", "清空常用记录"));
+        assert_eq!(
+            en_commands,
+            ("Check Updates on Startup", "Clear Frequent History")
+        );
         assert_eq!(zh, "文件\r\npath [离线]");
         assert_eq!(en, "File\r\npath [Offline]");
     }

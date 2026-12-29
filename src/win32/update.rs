@@ -19,13 +19,42 @@ pub struct Release {
     pub html_url: String,
 }
 
-pub(crate) fn check(hwnd: HWND) -> Receiver<Option<Release>> {
+pub(crate) struct CheckResult {
+    pub silent: bool,
+    pub release: Option<Release>,
+}
+
+pub(crate) struct PendingCheck {
+    rx: Receiver<CheckResult>,
+    manual: bool,
+}
+
+impl PendingCheck {
+    // 手动检查复用进行中的启动请求，即使结果已在队列中也要反馈。
+    pub fn request_feedback(&mut self) {
+        self.manual = true;
+    }
+
+    pub fn result(&self) -> Option<CheckResult> {
+        let mut result = self.rx.try_recv().ok()?;
+        result.silent &= !self.manual;
+        Some(result)
+    }
+}
+
+pub(crate) fn check(hwnd: HWND, silent: bool) -> PendingCheck {
     let (tx, rx) = mpsc::channel();
     let target = hwnd as usize;
     let send = tx.clone();
     if std::thread::Builder::new()
         .spawn(move || {
-            if send.send(fetch()).is_ok() {
+            if send
+                .send(CheckResult {
+                    silent,
+                    release: fetch(),
+                })
+                .is_ok()
+            {
                 // SAFETY: 仅传递通知，不跨线程借用内存。
                 unsafe {
                     PostMessageW(target as HWND, WM_APP_UPDATE_RESULT, 0, 0);
@@ -34,13 +63,16 @@ pub(crate) fn check(hwnd: HWND) -> Receiver<Option<Release>> {
         })
         .is_err()
     {
-        let _ = tx.send(None);
+        let _ = tx.send(CheckResult {
+            silent,
+            release: None,
+        });
         // SAFETY: 线程创建失败时也走相同的通知路径。
         unsafe {
             PostMessageW(hwnd, WM_APP_UPDATE_RESULT, 0, 0);
         }
     }
-    rx
+    PendingCheck { rx, manual: false }
 }
 
 struct Handle(*mut c_void);
