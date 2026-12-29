@@ -65,6 +65,8 @@ enum Action {
     UpdateResult,
     SaveIcons,
     RetryDevice,
+    SearchHotkey,
+    ToggleHotkey,
     Search,
     Result(PathBuf, bool),
     DesktopChanged,
@@ -98,11 +100,11 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
                 Action::RetryDevice
             });
         }
-        WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::Search),
+        WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::SearchHotkey),
         WM_DISPLAYCHANGE => queue(Action::DisplayChanged),
         update::WM_APP_UPDATE_RESULT => queue(Action::UpdateResult),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
-        WM_HOTKEY if w == 1 => queue(Action::Toggle),
+        WM_HOTKEY if w == 1 => queue(Action::ToggleHotkey),
         hooks::WM_APP_QUICK_HIDE => queue(Action::Toggle),
         hooks::CHECK_DESKTOP => queue(Action::Check(w as i32, l as i32)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => queue(Action::Theme),
@@ -1038,6 +1040,8 @@ impl App {
                 self.update_rx
                     .get_or_insert_with(|| update::check(self.hwnd));
             }
+            tray::LOCK_LAYOUT => s.locked = !s.locked,
+            tray::IGNORE_FULLSCREEN => s.ignore_fullscreen = !s.ignore_fullscreen,
             tray::HOVER => s.hover_unroll = !s.hover_unroll,
             tray::SEARCH => queue(Action::Search),
             tray::TOGGLE => self.toggle_quick_hide(),
@@ -1170,7 +1174,11 @@ impl App {
             30..=32 => s.density = tray::SIZES[cmd - 30].into(),
             _ => {}
         }
-        if matches!(cmd,tray::HOVER|10..=12|20..=22|30..=32|50..=52|60..=63) {
+        if matches!(
+            cmd,
+            tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER
+                | 10..=12 | 20..=22 | 30..=32 | 50..=52 | 60..=63
+        ) {
             self.apply_settings();
             self.save();
             if matches!(cmd,50..=52|60..=63)
@@ -1189,7 +1197,9 @@ impl App {
                 self.save_icons();
             }
             Action::RetryDevice => self.retry_pending = false,
-            Action::Search => {
+            Action::SearchHotkey | Action::ToggleHotkey
+                if self.config.settings.ignore_fullscreen && host::is_foreground_fullscreen() => {}
+            Action::SearchHotkey | Action::Search => {
                 self.search = None;
                 self.search = Some(QuickSearch::show(
                     self.shared.clone(),
@@ -1224,7 +1234,7 @@ impl App {
             Action::Fence(g, e) if g == self.generation => self.event(e)?,
             Action::Fence(..) => {}
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
-            Action::Toggle => self.toggle_quick_hide(),
+            Action::ToggleHotkey | Action::Toggle => self.toggle_quick_hide(),
             Action::Theme => self.theme(),
             Action::Restart => {
                 tray::update(self.hwnd, self.hidden);
@@ -1370,14 +1380,37 @@ pub fn run() -> io::Result<()> {
 }
 
 pub fn run_self_test() -> i32 {
-    let path = config_dir().join(format!("self-test-{}.json", std::process::id()));
+    let dir = env::temp_dir().join(format!("litefences-self-test-{}", std::process::id()));
     let mut c = Config::default();
     c.groups.push(groups::new_group("其它".into()));
-    let config = !path.exists() && save_to_path(&path, &c).is_ok() && {
-        let matches = load_from_path(&path).is_ok_and(|v| v == c);
-        let _ = fs::remove_file(path);
-        matches
+    let (config, snapshots, icons) = if fs::create_dir(&dir).is_ok() {
+        let path = dir.join("config.json");
+        let config = save_to_path(&path, &c).is_ok() && load_from_path(&path).is_ok_and(|v| v == c);
+
+        let path = dir.join("snapshots.json");
+        let mut store = SnapshotStore::default();
+        store.capture("自检".into(), 1, &c);
+        let snapshots = store.snapshots.len() == 1
+            && store.save_to_path(&path).is_ok()
+            && SnapshotStore::load_from_path(&path).is_ok_and(|v| v == store);
+
+        let path = dir.join("icons.bin");
+        let mut cache = IconCache::default();
+        let pixels = vec![42; 48 * 48 * 4];
+        cache.put("桌面".into(), 1, 2, pixels.clone());
+        let icons = cache.save(&path).is_ok()
+            && IconCache::load(&path).get("桌面", 1, 2) == Some(pixels.as_slice());
+        let _ = fs::remove_dir_all(&dir);
+        (config, snapshots, icons)
+    } else {
+        (false, false, false)
     };
+    let language = i18n::resolve_is_english("en", true)
+        && !i18n::resolve_is_english("zh", false)
+        && i18n::resolve_is_english("auto", false)
+        && !i18n::resolve_is_english("auto", true);
+    let version = crate::model::version::is_newer_version("0.3.9", "v0.4.0")
+        && !crate::model::version::is_newer_version("0.4.0", "v0.4.0");
     let d2d = D2dShared::new().is_ok();
     let areas = host::enumerate_monitor_work_areas();
     let monitors = !areas.is_empty()
@@ -1388,12 +1421,14 @@ pub fn run_self_test() -> i32 {
         && areas
             .iter()
             .all(|&(a, d)| layout::auto_place_fences(3, a, d).len() == 3);
-    let failures = [config, d2d, monitors, layout]
-        .into_iter()
-        .filter(|v| !*v)
-        .count() as i32;
+    let failures = [
+        config, snapshots, icons, language, version, d2d, monitors, layout,
+    ]
+    .into_iter()
+    .filter(|v| !*v)
+    .count() as i32;
     let summary = format!(
-        "config={config} d2d={d2d} monitors={monitors} layout={layout} failures={failures}"
+        "config={config} d2d={d2d} monitors={monitors} layout={layout} snapshots={snapshots} icons={icons} i18n={language} version={version} failures={failures}"
     );
     log(&summary);
     println!("{summary}");

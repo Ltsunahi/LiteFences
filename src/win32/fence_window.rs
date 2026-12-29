@@ -563,6 +563,7 @@ impl Runtime {
             accent_override: s.spec.accent_override,
             items: &items,
             header_hovered: s.header_hovered,
+            locked: s.spec.settings.locked,
             menu_button_hovered: s.menu_button_hovered,
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
@@ -1090,7 +1091,7 @@ impl Runtime {
                 drop(s);
                 self.toggle();
             }
-            HitTarget::Header => {
+            HitTarget::Header if !s.spec.settings.locked => {
                 s.drag = Some(POINT { x, y });
                 drop(s);
                 // SAFETY: 抬起或失去捕获时结束拖动。
@@ -1111,13 +1112,14 @@ impl Runtime {
                 if ctrl && let Some(k) = selected {
                     s.selected_tiles.remove(k);
                 } else {
-                    if selected.is_none() || s.spec.is_portal {
+                    let draggable = !s.spec.is_portal && !s.spec.settings.locked;
+                    if selected.is_none() || !draggable {
                         if !ctrl {
                             s.selected_tiles.clear();
                         }
                         s.selected_tiles.push(i);
                     }
-                    if !s.spec.is_portal {
+                    if draggable {
                         s.press = Some(TilePress {
                             start: POINT { x, y },
                             active: false,
@@ -1370,7 +1372,7 @@ impl Runtime {
         let b = s.spec.bounds;
         let edge = hit_test_resize_edge(pt.x, pt.y, b.width, b.height, s.px(6));
         let ht = match edge {
-            _ if s.animation.is_some() => HTCLIENT,
+            _ if s.spec.settings.locked || s.animation.is_some() => HTCLIENT,
             ResizeEdge::Left => HTLEFT,
             ResizeEdge::Right => HTRIGHT,
             _ if s.spec.rolled_up => HTCLIENT,

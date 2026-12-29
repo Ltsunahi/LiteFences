@@ -87,6 +87,7 @@ pub struct FenceRenderState<'a> {
     pub accent_override: Option<ColorRgba>,
     pub items: &'a [FenceRenderItem<'a>],
     pub header_hovered: bool,
+    pub locked: bool,
     pub menu_button_hovered: bool,
     pub hovered_tile: Option<usize>,
     pub marquee: Option<RectI>,
@@ -523,7 +524,9 @@ impl FenceSurface {
                 x += 22. * d;
             }
             let menu = layout.menu_button_rect;
-            let split = menu.x as f32 - 38. * d;
+            let show_lock = state.locked && state.header_hovered && menu.width > 0;
+            let count_right = menu.x as f32 - if show_lock { 18. * d } else { 0. };
+            let split = count_right - 38. * d;
             if split > x {
                 text(state.title, &title, rect(x, 0., split, top), p.text_primary);
             }
@@ -531,7 +534,7 @@ impl FenceSurface {
                 text(
                     &state.items.len().to_string(),
                     &count,
-                    rect(split + 4. * d, 0., menu.x as f32, top),
+                    rect(split + 4. * d, 0., count_right, top),
                     p.text_secondary,
                 );
             }
@@ -544,6 +547,21 @@ impl FenceSurface {
             if state.header_hovered && menu.width > 0 {
                 let cx = menu.x as f32 + menu.width as f32 / 2.;
                 let cy = top / 2.;
+                if show_lock {
+                    let x = (menu.x as f32 - 9. * d).round();
+                    let y = cy.round();
+                    let brush = ink(p.fold_chevron);
+                    dc.DrawRoundedRectangle(
+                        &round(rect(x - 3. * d, y - 6. * d, x + 3. * d, y + 3. * d), 3. * d),
+                        brush,
+                        1.5 * d,
+                        None,
+                    );
+                    dc.FillRoundedRectangle(
+                        &round(rect(x - 5. * d, y - d, x + 5. * d, y + 6. * d), 1.5 * d),
+                        brush,
+                    );
+                }
                 if state.menu_button_hovered {
                     let r = 13. * d;
                     dc.FillRoundedRectangle(

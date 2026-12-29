@@ -90,6 +90,8 @@ pub fn set_autostart(enabled: bool) -> bool {
     }
 }
 
+pub const LOCK_LAYOUT: usize = 72;
+pub const IGNORE_FULLSCREEN: usize = 73;
 pub const SAVE_LAYOUT: usize = 70;
 pub const RESTORE_ALL: usize = 71;
 pub const SNAPSHOT_BASE: usize = 100;
@@ -205,6 +207,13 @@ pub(crate) fn menu(
             ),
             false,
         );
+        item(
+            m,
+            IGNORE_FULLSCREEN,
+            t("全屏应用防误触", "Ignore Fullscreen Apps"),
+            s.ignore_fullscreen,
+        );
+        item(m, LOCK_LAYOUT, t("锁定分区布局", "Lock Layout"), s.locked);
         item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
         item(m, NEW, t("新建分组", "New fence"), false);
         item(m, PORTAL, t("添加文件夹入口…", "Add folder portal…"), false);

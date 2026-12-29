@@ -50,6 +50,8 @@ pub struct SettingsSection {
     pub show_recent: bool,
     /// 前台全屏应用运行时是否跳过唤出。
     pub ignore_fullscreen: bool,
+    #[serde(default)]
+    pub locked: bool,
     /// 多屏唤出位置策略：`cursor` / `primary`。
     pub monitor: String,
     pub backdrop: BackdropStyle,
@@ -77,6 +79,7 @@ impl Default for SettingsSection {
             density: "normal".into(),
             show_recent: true,
             ignore_fullscreen: true,
+            locked: false,
             monitor: "cursor".into(),
             backdrop: BackdropStyle::default(),
             theme_mode: ThemeMode::default(),
@@ -309,8 +312,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_layout_and_fullscreen_defaults() {
+        let mut legacy: serde_json::Value = serde_json::from_str(LEGACY).unwrap();
+        legacy["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ignore_fullscreen");
+        let c: Config = serde_json::from_value(legacy).unwrap();
+        assert!(!c.settings.locked);
+        assert!(c.settings.ignore_fullscreen);
+    }
+
+    #[test]
     fn legacy_round_trip() {
         let mut c: Config = serde_json::from_str(LEGACY).unwrap();
+        assert!(!c.settings.ignore_fullscreen);
         assert_eq!(c.settings.backdrop, BackdropStyle::Acrylic);
         assert_eq!(c.settings.theme_mode, ThemeMode::System);
         assert!(c.settings.double_click_hide && c.settings.snap_to_edges);
@@ -320,6 +336,10 @@ mod tests {
         assert_eq!(c.settings.fence_opacity, 0.85);
         let mut saved = serde_json::to_value(&c).unwrap();
         let settings = saved["settings"].as_object_mut().unwrap();
+        assert_eq!(
+            settings.remove("locked"),
+            Some(serde_json::Value::Bool(false))
+        );
         for key in [
             "backdrop",
             "theme_mode",
@@ -335,6 +355,7 @@ mod tests {
             saved,
             serde_json::from_str::<serde_json::Value>(LEGACY).unwrap()
         );
+        c.settings.locked = true;
         c.settings.backdrop = BackdropStyle::MicaAlt;
         c.settings.theme_mode = ThemeMode::Dark;
         let bounds = Some(FenceBounds {

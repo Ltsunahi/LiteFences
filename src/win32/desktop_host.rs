@@ -13,6 +13,50 @@ use windows::{
 pub const FENCE_EX_STYLE: WINDOW_EX_STYLE =
     WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
 
+pub fn is_foreground_fullscreen() -> bool {
+    // SAFETY: 只查询前台窗口，进程号和类名写入局部缓冲区。
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    let mut class = [0u16; 256];
+    // SAFETY: 句柄仅用于查询，窗口已销毁时按查询失败处理。
+    let len = unsafe {
+        if hwnd.is_invalid()
+            || IsIconic(hwnd).as_bool()
+            || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
+            || pid == std::process::id()
+        {
+            return false;
+        }
+        GetClassNameW(hwnd, &mut class)
+    };
+    if len == 0
+        || matches!(
+            String::from_utf16_lossy(&class[..len as usize]).as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        )
+    {
+        return false;
+    }
+    let mut rect = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 两个输出结构均有效，已设置 MONITORINFO 大小。
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(hwnd, &mut rect).is_err() || !GetMonitorInfoW(monitor, &mut info).as_bool()
+        {
+            return false;
+        }
+    }
+    let screen = info.rcMonitor;
+    rect.left <= screen.left
+        && rect.top <= screen.top
+        && rect.right >= screen.right
+        && rect.bottom >= screen.bottom
+}
+
 pub fn pin_to_desktop_bottom(hwnd: HWND) {
     // SAFETY: 只调整 Z 序，不激活或改变几何位置。
     unsafe {
