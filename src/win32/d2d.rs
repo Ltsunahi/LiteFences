@@ -3,7 +3,7 @@ use super::{
     theme::{ColorRgba, FluentPalette},
 };
 use crate::model::i18n::t;
-use crate::model::layout::{FenceLayout, RectI};
+use crate::model::layout::{FenceLayout, RectI, header_back_button_rect};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -88,6 +88,7 @@ pub struct FenceRenderState<'a> {
     pub items: &'a [FenceRenderItem<'a>],
     pub header_hovered: bool,
     pub locked: bool,
+    pub back_button_hovered: bool,
     pub menu_button_hovered: bool,
     pub hovered_tile: Option<usize>,
     pub marquee: Option<RectI>,
@@ -494,7 +495,34 @@ impl FenceSurface {
             if !state.rolled_up {
                 dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
             }
+            let point = |x, y| {
+                let mut v = D2D1_ELLIPSE::default().point;
+                v.X = x;
+                v.Y = y;
+                v
+            };
             let mut x = 12. * d;
+            if state.is_portal && state.can_go_up {
+                let button = header_back_button_rect(layout.header, state.dpi);
+                if button.width > 0 {
+                    if state.back_button_hovered {
+                        dc.FillRoundedRectangle(&round(bounds(button), 8. * d), ink(p.tile_hover));
+                    }
+                    let cx = button.x as f32 + button.width as f32 / 2.;
+                    let cy = button.y as f32 + button.height as f32 / 2.;
+                    let tip = point(cx - 6. * d, cy);
+                    for (dx, dy) in [(7., 0.), (0., -6.), (0., 6.)] {
+                        dc.DrawLine(
+                            tip,
+                            point(cx + dx * d, cy + dy * d),
+                            ink(p.text_primary),
+                            1.7 * d,
+                            None,
+                        );
+                    }
+                    x = button.right() as f32 + 6. * d;
+                }
+            }
             if state.accent_override.is_some() {
                 dc.FillRoundedRectangle(
                     &round(
@@ -504,10 +532,6 @@ impl FenceSurface {
                     ink(accent),
                 );
                 x += 10. * d;
-            }
-            if state.is_portal && state.can_go_up {
-                text("↑", &title, rect(x, 0., x + 20. * d, top), p.text_primary);
-                x += 24. * d;
             }
             if state.is_portal {
                 let y = top / 2.;
@@ -538,12 +562,6 @@ impl FenceSurface {
                     p.text_secondary,
                 );
             }
-            let point = |x, y| {
-                let mut v = D2D1_ELLIPSE::default().point;
-                v.X = x;
-                v.Y = y;
-                v
-            };
             if state.header_hovered && menu.width > 0 {
                 let cx = menu.x as f32 + menu.width as f32 / 2.;
                 let cy = top / 2.;

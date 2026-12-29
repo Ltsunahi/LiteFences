@@ -31,14 +31,15 @@ fn main() -> std::process::ExitCode {
         (m, GetLastError())
     };
     let test = env::args_os().any(|arg| arg == "--self-test");
+    let reset = env::args_os().any(|arg| arg == "--reset-layout");
     let code = if mutex.is_null() {
         app::log("无法创建实例互斥量");
         ExitCode::FAILURE
     } else if test {
-        ExitCode::from(app::run_self_test() as u8)
+        ExitCode::from(app::run_self_test(reset) as u8)
     } else if error == ERROR_ALREADY_EXISTS {
         ExitCode::SUCCESS
-    } else if let Err(e) = app::run() {
+    } else if let Err(e) = app::run(reset) {
         app::log(&format!("启动失败 {e}"));
         ExitCode::FAILURE
     } else {

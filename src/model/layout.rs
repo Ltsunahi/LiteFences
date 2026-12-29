@@ -61,6 +61,21 @@ fn pixels(dip: f32, dpi: u32) -> i32 {
     (dip * dpi.max(1) as f32 / 96.).round().max(1.) as i32
 }
 
+/// 标题栏左侧的返回按钮，右侧预留菜单和折叠按钮。
+pub fn header_back_button_rect(header: RectI, dpi: u32) -> RectI {
+    let inset = pixels(6., dpi);
+    let size = pixels(28., dpi).min(header.height);
+    if size <= 0 || header.width < inset + size + 2 * header.height {
+        return RectI::default();
+    }
+    RectI {
+        x: header.x + inset,
+        y: header.y + (header.height - size) / 2,
+        width: size,
+        height: size,
+    }
+}
+
 /// 优先按理想宽度排满一行，空间不足时缩小卡片与间距。
 pub fn auto_place_fences(count: usize, area: RectI, dpi: u32) -> Vec<FenceBounds> {
     if count == 0 || area.width <= 0 || area.height <= 0 {
@@ -406,6 +421,31 @@ pub fn move_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn back_button_scales_and_excludes_edges() {
+        for dpi in [96, 120, 144, 192] {
+            let layout = compute_fence_layout(480, 300, dpi, Density::Normal, 0, 0, false);
+            let b = header_back_button_rect(layout.header, dpi);
+            assert_eq!(b.width, 28 * dpi as i32 / 96);
+            assert_eq!(b.height, b.width);
+            assert!(b.contains(b.x, b.y));
+            assert!(!b.contains(b.right(), b.y));
+            assert!(!b.contains(b.x, b.bottom()));
+            assert!(!b.intersects(layout.menu_button_rect));
+            assert_eq!(
+                header_back_button_rect(
+                    RectI {
+                        width: 50,
+                        ..layout.header
+                    },
+                    dpi
+                )
+                .width,
+                0
+            );
+        }
+    }
+
     const AREA: RectI = RectI {
         x: -1280,
         y: 30,

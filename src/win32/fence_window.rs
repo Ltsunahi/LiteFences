@@ -5,7 +5,7 @@ use super::{
     theme::{self, ColorRgba, FluentPalette},
     to_wide,
 };
-use crate::model::i18n::t;
+use crate::model::i18n::{self, t};
 use crate::model::{
     config::{FenceBounds, SettingsSection},
     layout::*,
@@ -40,6 +40,8 @@ pub struct FenceItem {
     pub is_dir: bool,
     pub is_offline: bool,
 }
+type GroupTargets = Rc<dyn Fn(usize) -> Vec<(usize, String)>>;
+
 pub struct FenceSpec {
     pub is_default: bool,
     pub id: usize,
@@ -60,6 +62,15 @@ pub enum FenceEvent {
         id: usize,
         paths: Vec<String>,
         target_path: String,
+    },
+    MoveItemsToGroup {
+        from_id: usize,
+        paths: Vec<String>,
+        target_group_idx: usize,
+    },
+    MoveItemsToNewGroup {
+        from_id: usize,
+        paths: Vec<String>,
     },
     MoveItemsToPoint {
         from_id: usize,
@@ -83,6 +94,7 @@ pub enum FenceEvent {
     RemoveItems(usize, Vec<PathBuf>),
     EnterDirectory(usize, PathBuf),
     GoUp(usize),
+    GoRoot(usize),
     Refresh(usize),
     Delete(usize),
     ThemeChanged(usize),
@@ -124,6 +136,7 @@ struct State {
     scroll_y: i32,
     scroll_goal: i32,
     header_hovered: bool,
+    back_button_hovered: bool,
     menu_button_hovered: bool,
     hovered_tile: Option<usize>,
     selected_tiles: Vec<usize>,
@@ -139,6 +152,12 @@ impl State {
         } else {
             &self.spec.title
         }
+    }
+
+    fn over_back(&self, x: i32, y: i32) -> bool {
+        self.spec.is_portal
+            && self.spec.can_go_up
+            && header_back_button_rect(self.layout.header, self.dpi).contains(x, y)
     }
 
     fn px(&self, v: i32) -> i32 {
@@ -176,6 +195,7 @@ struct Runtime {
     surface: RefCell<Option<FenceSurface>>,
     loader: IconLoader,
     emit: Rc<dyn Fn(FenceEvent)>,
+    group_targets: GroupTargets,
     siblings: Rc<dyn Fn(usize) -> Vec<FenceBounds>>,
     registered: Cell<bool>,
     alive: Cell<bool>,
@@ -228,6 +248,7 @@ impl FenceWindow {
         loader: IconLoader,
         mut spec: FenceSpec,
         emit: Rc<dyn Fn(FenceEvent)>,
+        group_targets: GroupTargets,
         siblings: Rc<dyn Fn(usize) -> Vec<FenceBounds>>,
     ) -> Result<Self> {
         static CLASS: OnceLock<Result<()>> = OnceLock::new();
@@ -306,6 +327,7 @@ impl FenceWindow {
             scroll_y: 0,
             scroll_goal: 0,
             header_hovered: false,
+            back_button_hovered: false,
             menu_button_hovered: false,
             hovered_tile: None,
             selected_tiles: vec![],
@@ -331,6 +353,7 @@ impl FenceWindow {
                 surface: RefCell::new(Some(surface)),
                 loader,
                 emit,
+                group_targets,
                 siblings,
                 registered: Cell::new(false),
                 alive: Cell::new(true),
@@ -377,6 +400,10 @@ impl FenceWindow {
     pub(crate) fn search_items(&self) -> (String, Vec<FenceItem>) {
         let s = self.inner.state.borrow();
         (s.title().to_owned(), s.spec.items.clone())
+    }
+    pub fn group_title(&self) -> Option<String> {
+        let s = self.inner.state.borrow();
+        (!s.spec.is_portal).then(|| s.title().to_owned())
     }
     pub fn bounds(&self) -> FenceBounds {
         self.inner.state.borrow().spec.bounds
@@ -447,6 +474,7 @@ impl FenceWindow {
         s.spec.title = spec.title;
         s.spec.items = spec.items;
         s.spec.can_go_up = spec.can_go_up;
+        s.back_button_hovered &= spec.can_go_up;
         s.spec.accent_override = spec.accent_override;
         s.spec.is_default = spec.is_default;
         s.hovered_tile = None;
@@ -564,6 +592,7 @@ impl Runtime {
             items: &items,
             header_hovered: s.header_hovered,
             locked: s.spec.settings.locked,
+            back_button_hovered: s.back_button_hovered,
             menu_button_hovered: s.menu_button_hovered,
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
@@ -1013,8 +1042,13 @@ impl Runtime {
                 HitTarget::Tile(i) => Some(i),
                 _ => None,
             };
-            if tile != s.hovered_tile || header != s.header_hovered || menu != s.menu_button_hovered
+            let back = s.over_back(x, y);
+            if back != s.back_button_hovered
+                || tile != s.hovered_tile
+                || header != s.header_hovered
+                || menu != s.menu_button_hovered
             {
+                s.back_button_hovered = back;
                 s.header_hovered = header;
                 s.menu_button_hovered = menu;
                 s.hovered_tile = tile;
@@ -1057,15 +1091,7 @@ impl Runtime {
         let mut s = self.state.borrow_mut();
         let id = s.spec.id;
         match s.layout.hit_test(x, y) {
-            HitTarget::Header
-                if s.spec.is_portal
-                    && s.spec.can_go_up
-                    && x < s.px(if s.spec.accent_override.is_some() {
-                        46
-                    } else {
-                        36
-                    }) =>
-            {
+            HitTarget::Header if s.over_back(x, y) => {
                 drop(s);
                 if !double {
                     (self.emit)(FenceEvent::GoUp(id));
@@ -1182,6 +1208,7 @@ impl Runtime {
             HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
             _ => None,
         };
+        let can_go_up = portal && s.spec.can_go_up;
         let rules = !portal && !s.spec.is_default;
         let fold = if s.spec.rolled_up {
             t("展开", "Expand")
@@ -1191,6 +1218,13 @@ impl Runtime {
         let dark = s.palette.is_dark;
         drop(s);
         theme::enable_native_dark_menus(dark);
+        let targets = if item.is_some() && !portal {
+            (self.group_targets)(id)
+        } else {
+            vec![]
+        };
+        const NEW_GROUP: usize = 30;
+        const GROUP_BASE: usize = 31;
         let labels: &[&str] = if item.is_some() {
             &[
                 t("打开", "Open"),
@@ -1217,6 +1251,41 @@ impl Runtime {
                 let wide = to_wide(label);
                 let _ = AppendMenuW(menu, MF_STRING, i + 1, windows::core::PCWSTR(wide.as_ptr()));
             }
+            if item.is_some()
+                && !portal
+                && let Ok(sub) = CreatePopupMenu()
+            {
+                for (i, (_, name)) in targets.iter().enumerate() {
+                    let label = to_wide(name.replace('&', "&&"));
+                    let _ = AppendMenuW(
+                        sub,
+                        MF_STRING,
+                        GROUP_BASE + i,
+                        windows::core::PCWSTR(label.as_ptr()),
+                    );
+                }
+                if !targets.is_empty() {
+                    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
+                }
+                let new = to_wide(i18n::new_group_and_move().replace('&', "&&"));
+                let _ = AppendMenuW(
+                    sub,
+                    MF_STRING,
+                    NEW_GROUP,
+                    windows::core::PCWSTR(new.as_ptr()),
+                );
+                let title = to_wide(t("移到分组", "Move to Group"));
+                if AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    sub.0 as usize,
+                    windows::core::PCWSTR(title.as_ptr()),
+                )
+                .is_err()
+                {
+                    let _ = DestroyMenu(sub);
+                }
+            }
             if let Some(tile) = &item
                 && !portal
                 && paths.len() == 1
@@ -1238,6 +1307,10 @@ impl Runtime {
                 }
             }
             if item.is_none() {
+                if can_go_up {
+                    let root = to_wide(t("回到入口根目录", "Back to Portal Root"));
+                    let _ = AppendMenuW(menu, MF_STRING, 6, windows::core::PCWSTR(root.as_ptr()));
+                }
                 let sorts = if portal {
                     [
                         t("文件夹优先", "Folders first"),
@@ -1337,6 +1410,23 @@ impl Runtime {
                 7 => (self.emit)(FenceEvent::RenameItem(id, item)),
                 8 => (self.emit)(FenceEvent::ChangeIcon(id, item.path)),
                 9 => (self.emit)(FenceEvent::ResetIcon(item.path)),
+                value if !portal && value >= NEW_GROUP as i32 => {
+                    let paths = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    if value as usize == NEW_GROUP {
+                        (self.emit)(FenceEvent::MoveItemsToNewGroup { from_id: id, paths });
+                    } else if let Some(&(target_group_idx, _)) =
+                        targets.get(value as usize - GROUP_BASE)
+                    {
+                        (self.emit)(FenceEvent::MoveItemsToGroup {
+                            from_id: id,
+                            paths,
+                            target_group_idx,
+                        });
+                    }
+                }
                 _ => {}
             }
         } else {
@@ -1346,6 +1436,7 @@ impl Runtime {
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),
+                6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),
                 10..=16 => (self.emit)(FenceEvent::Accent(
                     id,
                     [
@@ -1370,6 +1461,9 @@ impl Runtime {
         }
         let s = self.state.borrow();
         let b = s.spec.bounds;
+        if s.over_back(pt.x, pt.y) {
+            return LRESULT(HTCLIENT as isize);
+        }
         let edge = hit_test_resize_edge(pt.x, pt.y, b.width, b.height, s.px(6));
         let ht = match edge {
             _ if s.spec.settings.locked || s.animation.is_some() => HTCLIENT,
@@ -1514,6 +1608,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             rt.hover(false);
             let mut s = rt.state.borrow_mut();
             s.hovered_tile = None;
+            s.back_button_hovered = false;
             s.header_hovered = false;
             s.menu_button_hovered = false;
             drop(s);

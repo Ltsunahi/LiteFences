@@ -467,11 +467,23 @@ impl App {
             return Ok(());
         }
         let siblings = Rc::downgrade(&self.windows);
+        let groups = siblings.clone();
         let win = FenceWindow::create(
             self.shared.clone(),
             self.icon_loader(),
             spec,
             self.emitter(),
+            Rc::new(move |id| {
+                let Some(all) = groups.upgrade() else {
+                    return vec![];
+                };
+                all.borrow()
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != id)
+                    .filter_map(|(i, w)| w.group_title().map(|name| (i, name)))
+                    .collect()
+            }),
             Rc::new(move |id| {
                 let Some(all) = siblings.upgrade() else {
                     return vec![];
@@ -596,21 +608,7 @@ impl App {
     }
     fn capture_layout(&self, label: &str) -> io::Result<()> {
         let path = config_dir().join("snapshots.json");
-        let result = SnapshotStore::load_from_path(&path).and_then(|mut store| {
-            let mut local = SYSTEMTIME::default();
-            // SAFETY: 输出指针指向有效的本地时间结构。
-            unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local) };
-            let name = format!(
-                "{label}  {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-                local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
-            );
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            store.capture(name, now, &self.config);
-            store.save_to_path(&path)
-        });
+        let result = save_snapshot(&path, label, &self.config);
         if let Err(e) = &result {
             self.message(
                 &format!(
@@ -707,6 +705,52 @@ impl App {
             } => self.edit(|c| {
                 groups::reorder_in_group(c, id, &paths, &target_path);
             })?,
+            MoveItemsToGroup {
+                from_id,
+                paths,
+                target_group_idx,
+            } => {
+                if from_id < n && target_group_idx != from_id {
+                    self.edit(|c| {
+                        groups::move_to_group(c, target_group_idx, &paths);
+                    })?;
+                }
+            }
+            MoveItemsToNewGroup { from_id, paths } => {
+                if from_id >= n || paths.is_empty() {
+                    return Ok(());
+                }
+                let owner = self.windows.borrow()[from_id].hwnd();
+                let settings = &self.config.settings;
+                let dark =
+                    theme::resolve_palette(settings.theme_mode, settings.fence_opacity).is_dark;
+                let mut initial = format!("{} {}", t("新分组", "New Group"), n);
+                while let Some(value) = dialog::prompt_text(
+                    owner,
+                    i18n::new_group_and_move(),
+                    t("输入分组名称", "Enter a group name"),
+                    &initial,
+                    dark,
+                ) {
+                    let name = value.trim();
+                    if name.is_empty() || self.config.groups.iter().any(|g| g.name == name) {
+                        self.message(
+                            t(
+                                "请输入非空且未使用的分组名称。",
+                                "Enter a nonempty, unused group name.",
+                            ),
+                            MB_ICONWARNING,
+                        );
+                        initial = value;
+                        continue;
+                    }
+                    self.undo.push((self.config.clone(), self.revision));
+                    self.config.groups.push(groups::new_group(name.to_owned()));
+                    groups::move_to_group(&mut self.config, n, &paths);
+                    self.rebuild()?;
+                    break;
+                }
+            }
             MoveItemsToPoint {
                 from_id,
                 paths,
@@ -896,6 +940,11 @@ impl App {
                     self.portal(i)?;
                 }
             }
+            GoRoot(id) => {
+                let i = id - n;
+                self.dirs[i] = PathBuf::from(&self.config.portals[i].dir);
+                self.portal(i)?;
+            }
             GoUp(id) => {
                 let i = id - n;
                 if self.dirs[i] != Path::new(&self.config.portals[i].dir) {
@@ -1083,18 +1132,7 @@ impl App {
             tray::ARRANGE => {
                 let mut arranged = self.config.clone();
                 let (area, dpi) = host::primary_work_area();
-                let c = &mut arranged;
-                let positions =
-                    layout::auto_place_fences(c.groups.len() + c.portals.len(), area, dpi);
-                for (slot, bounds) in c
-                    .groups
-                    .iter_mut()
-                    .map(|g| &mut g.bounds)
-                    .chain(c.portals.iter_mut().map(|p| &mut p.bounds))
-                    .zip(positions)
-                {
-                    *slot = Some(bounds);
-                }
+                groups::reset_layout(&mut arranged, area, dpi);
                 if self.config != arranged {
                     self.capture_layout(t("自动排列前", "Before auto-arrange"))?;
                     self.undo
@@ -1257,10 +1295,48 @@ fn file_name(p: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-pub fn run() -> io::Result<()> {
+fn save_snapshot(path: &Path, label: &str, config: &Config) -> io::Result<()> {
+    let mut store = SnapshotStore::load_from_path(path)?;
+
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: 输出指针指向有效的本地时间结构。
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local) };
+    let name = format!(
+        "{label}  {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    store.capture(name, now, config);
+    store.save_to_path(path)
+}
+
+fn reset_layout(path: &Path, config: &mut Config) -> io::Result<()> {
+    let (area, dpi) = host::primary_work_area();
+    if area.width <= 0 || area.height <= 0 {
+        return Err(io::Error::other(t(
+            "没有可用桌面工作区",
+            "No desktop work area available",
+        )));
+    }
+    save_snapshot(
+        &path.with_file_name("snapshots.json"),
+        t("重置布局前", "Before layout reset"),
+        config,
+    )?;
+    groups::reset_layout(config, area, dpi);
+    save_to_path(path, config)
+}
+
+pub fn run(reset: bool) -> io::Result<()> {
     let path = config_dir().join("config.json");
-    let config = load_from_path(&path)?;
+    let mut config = load_from_path(&path)?;
     i18n::set_language(&config.settings.lang);
+    if reset {
+        reset_layout(&path, &mut config)?;
+    }
     let controller = Controller::create()?;
     let hwnd = controller.0;
     let _watcher = watcher::DesktopWatcher::start(hwnd)
@@ -1379,7 +1455,24 @@ pub fn run() -> io::Result<()> {
     Ok(())
 }
 
-pub fn run_self_test() -> i32 {
+fn verify_reset(path: &Path, before: &Config) -> bool {
+    let mut config = before.clone();
+    if let Err(e) = reset_layout(path, &mut config) {
+        log(&format!("--reset-layout {e}"));
+        return false;
+    }
+    config.groups[0].bounds.is_some()
+        && load_from_path(path).is_ok_and(|v| v == config)
+        && SnapshotStore::load_from_path(&path.with_file_name("snapshots.json")).is_ok_and(
+            |store| {
+                store.snapshots.first().is_some_and(|snap| {
+                    snap.groups == before.groups && snap.portals == before.portals
+                })
+            },
+        )
+}
+
+pub fn run_self_test(reset: bool) -> i32 {
     let dir = env::temp_dir().join(format!("litefences-self-test-{}", std::process::id()));
     let mut c = Config::default();
     c.groups.push(groups::new_group("其它".into()));
@@ -1387,6 +1480,7 @@ pub fn run_self_test() -> i32 {
         let path = dir.join("config.json");
         let config = save_to_path(&path, &c).is_ok() && load_from_path(&path).is_ok_and(|v| v == c);
 
+        let config = config && (!reset || verify_reset(&path, &c));
         let path = dir.join("snapshots.json");
         let mut store = SnapshotStore::default();
         store.capture("自检".into(), 1, &c);
@@ -1428,7 +1522,7 @@ pub fn run_self_test() -> i32 {
     .filter(|v| !*v)
     .count() as i32;
     let summary = format!(
-        "config={config} d2d={d2d} monitors={monitors} layout={layout} snapshots={snapshots} icons={icons} i18n={language} version={version} failures={failures}"
+        "config={config} reset_layout_requested={reset} d2d={d2d} monitors={monitors} layout={layout} snapshots={snapshots} icons={icons} i18n={language} version={version} failures={failures}"
     );
     log(&summary);
     println!("{summary}");

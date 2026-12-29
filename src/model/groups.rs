@@ -66,6 +66,19 @@ pub fn fallback_index(c: &Config) -> Option<usize> {
         .or_else(|| c.groups.iter().position(|g| g.name == "其它"))
 }
 
+pub fn reset_layout(config: &mut Config, area: RectI, dpi: u32) {
+    if area.width <= 0 || area.height <= 0 {
+        return;
+    }
+    for group in &mut config.groups {
+        group.bounds = None;
+    }
+    for portal in &mut config.portals {
+        portal.bounds = None;
+    }
+    prepare(config, area, dpi);
+}
+
 pub fn prepare(c: &mut Config, area: RectI, dpi: u32) -> usize {
     let fallback = fallback_index(c).unwrap_or_else(|| {
         c.groups.push(new_group("其它".into()));

@@ -83,6 +83,34 @@ mod tests {
     }
 
     #[test]
+    fn reset_and_restore_group_and_portal() {
+        use crate::model::{
+            groups,
+            layout::{RectI, auto_place_fences},
+        };
+        let mut config = layout();
+        config.groups[0].fallback = true;
+        config.settings.locked = true;
+        let before = config.clone();
+        let mut store = SnapshotStore::default();
+        store.capture("重置前".into(), 1, &config);
+        let area = RectI {
+            x: 0,
+            y: 35,
+            width: 1600,
+            height: 900,
+        };
+        groups::reset_layout(&mut config, area, 144);
+        let positions = auto_place_fences(2, area, 144);
+        assert_eq!(config.groups[0].bounds, Some(positions[0]));
+        assert_eq!(config.portals[0].bounds, Some(positions[1]));
+        assert_eq!(config.groups[0].paths, before.groups[0].paths);
+        assert!(config.groups[0].collapsed && config.portals[0].collapsed);
+        apply_snapshot(&mut config, &store.snapshots[0]);
+        assert_eq!(config, before);
+    }
+
+    #[test]
     fn round_trip() -> io::Result<()> {
         let path =
             std::env::temp_dir().join(format!("litefences-snapshots-{}.json", std::process::id()));

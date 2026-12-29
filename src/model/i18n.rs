@@ -45,6 +45,10 @@ pub fn t<'a>(zh: &'a str, en: &'a str) -> &'a str {
     if is_english() { en } else { zh }
 }
 
+pub fn new_group_and_move() -> &'static str {
+    t("新建分组并移入…", "New Group & Move Here...")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
