@@ -108,6 +108,8 @@ pub const ICONS: usize = 4;
 pub const START: usize = 5;
 pub const EXPORT: usize = 46;
 pub const IMPORT: usize = 47;
+pub const DOUBLE_CLICK_HIDE: usize = 79;
+pub const SNAP_TO_EDGES: usize = 80;
 pub const SEARCH_HOTKEY: usize = 78;
 pub const HOTKEY: usize = 48;
 pub const CHECK_UPDATE: usize = 49;
@@ -237,6 +239,13 @@ pub(crate) fn menu(
             t("全屏应用防误触", "Ignore Fullscreen Apps"),
             s.ignore_fullscreen,
         );
+        item(
+            m,
+            DOUBLE_CLICK_HIDE,
+            i18n::double_click_hide(),
+            s.double_click_hide,
+        );
+        item(m, SNAP_TO_EDGES, i18n::snap_to_edges(), s.snap_to_edges);
         item(m, LOCK_LAYOUT, t("锁定分区布局", "Lock Layout"), s.locked);
         item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
         item(m, NEW, t("新建分组", "New fence"), false);

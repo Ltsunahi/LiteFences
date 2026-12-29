@@ -79,6 +79,7 @@ enum Action {
     Fence(usize, FenceEvent),
     History(bool),
     Toggle,
+    DesktopDoubleClick,
     Check(i32, i32),
     Menu,
     Theme,
@@ -124,7 +125,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         update::WM_APP_UPDATE_RESULT => queue(Action::UpdateResult),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::ToggleHotkey),
-        hooks::WM_APP_QUICK_HIDE => queue(Action::Toggle),
+        hooks::WM_APP_QUICK_HIDE => queue(Action::DesktopDoubleClick),
         hooks::CHECK_DESKTOP => queue(Action::Check(w as i32, l as i32)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => queue(Action::Theme),
         tray::CALLBACK => match l as u32 {
@@ -609,7 +610,6 @@ impl App {
         let owner = windows::Win32::Foundation::HWND(hwnd);
         hooks::unregister_hotkey(owner, 1);
         hooks::unregister_hotkey(owner, hooks::SEARCH_ID);
-        self.mouse_hook = None;
         let s = &self.config.settings;
         self.active_hotkeys.hide =
             hooks::register_hotkey(owner, 1, s.hotkey_modifiers, s.hotkey_key);
@@ -625,15 +625,18 @@ impl App {
         if !self.active_hotkeys.search {
             log("快速搜索快捷键注册失败");
         }
-        self.mouse_hook = if s.double_click_hide {
-            let hook = hooks::MouseHook::install(hwnd);
+        self.sync_mouse_hook();
+    }
+    fn sync_mouse_hook(&mut self) {
+        if !self.config.settings.double_click_hide {
+            self.mouse_hook = None;
+        } else if self.mouse_hook.is_none() {
+            let hook = hooks::MouseHook::install(self.hwnd);
             if hook.is_none() {
                 log("桌面双击钩子安装失败");
             }
-            hook
-        } else {
-            None
-        };
+            self.mouse_hook = hook;
+        }
     }
     fn reset_dirs(&mut self) {
         self.dirs = self
@@ -761,6 +764,16 @@ impl App {
             }
         }
         Ok(())
+    }
+    fn add_files(&mut self, id: usize, paths: Vec<PathBuf>) -> io::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.edit(|c| {
+            for path in paths {
+                groups::attach(c, id, path.to_string_lossy().into_owned());
+            }
+        })
     }
     fn event(&mut self, event: FenceEvent) -> io::Result<()> {
         use FenceEvent::*;
@@ -1018,15 +1031,12 @@ impl App {
                 self.save();
                 self.refresh()?;
             }
-            Dropped(id, paths) if id < n => {
-                self.undo.push((self.config.clone(), self.revision));
-                for p in paths {
-                    groups::attach(&mut self.config, id, p.to_string_lossy().into_owned());
-                }
-                self.save();
-                self.refresh()?;
+            AddFiles(id) if id < n => {
+                let owner = self.windows.borrow()[id].hwnd();
+                self.add_files(id, dialog::pick_files(owner, i18n::add_files()))?;
             }
-            Dropped(..) | RemoveItems(..) => {}
+            Dropped(id, paths) if id < n => self.add_files(id, paths)?,
+            AddFiles(..) | Dropped(..) | RemoveItems(..) => {}
             Delete(id) => {
                 self.undo.push((self.config.clone(), self.revision));
                 if id < n {
@@ -1284,6 +1294,12 @@ impl App {
                     self.save();
                 }
             }
+            tray::DOUBLE_CLICK_HIDE => {
+                s.double_click_hide = !s.double_click_hide;
+                self.sync_mouse_hook();
+                self.save();
+            }
+            tray::SNAP_TO_EDGES => s.snap_to_edges = !s.snap_to_edges,
             tray::LOCK_LAYOUT => s.locked = !s.locked,
             tray::IGNORE_FULLSCREEN => s.ignore_fullscreen = !s.ignore_fullscreen,
             tray::HOVER => s.hover_unroll = !s.hover_unroll,
@@ -1417,7 +1433,7 @@ impl App {
         }
         if matches!(
             cmd,
-            tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER
+            tray::SNAP_TO_EDGES | tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER
                 | 10..=12 | 20..=22 | 30..=32 | 50..=52 | 60..=63
         ) {
             self.apply_settings();
@@ -1489,6 +1505,11 @@ impl App {
             Action::Fence(_, FenceEvent::DeviceLost) => self.event(FenceEvent::DeviceLost)?,
             Action::Fence(g, e) if g == self.generation => self.event(e)?,
             Action::Fence(..) => {}
+            Action::DesktopDoubleClick => {
+                if self.config.settings.double_click_hide {
+                    self.toggle_quick_hide();
+                }
+            }
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
             Action::ToggleHotkey | Action::Toggle => self.toggle_quick_hide(),
             Action::Theme => self.theme(),

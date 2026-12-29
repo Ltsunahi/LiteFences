@@ -3,6 +3,18 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const LANGUAGES: [&str; 3] = ["auto", "zh", "en"];
 static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
+pub fn double_click_hide() -> &'static str {
+    t("双击桌面空白隐藏", "Double-Click Desktop to Hide")
+}
+
+pub fn snap_to_edges() -> &'static str {
+    t("吸附边缘与分区", "Snap to Edges")
+}
+
+pub fn add_files() -> &'static str {
+    t("添加文件…", "Add Files...")
+}
+
 pub fn open_portal_folder() -> &'static str {
     t("在资源管理器中打开", "Open Folder in Explorer")
 }
@@ -113,12 +125,27 @@ mod tests {
     fn localizes_offline_suffix_and_tray_commands() {
         let previous = LANGUAGE.load(Ordering::Relaxed);
         set_language("zh");
+        let labels = || (double_click_hide(), snap_to_edges(), add_files());
+        let zh_labels = labels();
         let zh_commands = (check_on_startup(), clear_history());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
+        let en_labels = labels();
         let en_commands = (check_on_startup(), clear_history());
         let en = format_tile_tooltip("File", "path", true);
         LANGUAGE.store(previous, Ordering::Relaxed);
+        assert_eq!(
+            zh_labels,
+            ("双击桌面空白隐藏", "吸附边缘与分区", "添加文件…")
+        );
+        assert_eq!(
+            en_labels,
+            (
+                "Double-Click Desktop to Hide",
+                "Snap to Edges",
+                "Add Files..."
+            )
+        );
         assert_eq!(zh_commands, ("启动时检查更新", "清空常用记录"));
         assert_eq!(
             en_commands,

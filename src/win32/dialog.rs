@@ -59,11 +59,14 @@ fn show_picker(dlg: &IFileDialog, owner: HWND, title: &str) -> Option<PathBuf> {
         dlg.SetTitle(windows::core::PCWSTR(to_wide(title).as_ptr()))
             .ok()?;
         dlg.Show(Some(owner)).ok()?;
-        let p = dlg
-            .GetResult()
-            .ok()?
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .ok()?;
+        item_path(&dlg.GetResult().ok()?)
+    }
+}
+
+fn item_path(item: &IShellItem) -> Option<PathBuf> {
+    // SAFETY: 复制 Shell 返回的宽字符串后释放 COM 分配的缓冲区。
+    unsafe {
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = OsString::from_wide(p.as_wide());
         CoTaskMemFree(Some(p.0.cast()));
         Some(path.into())
@@ -94,6 +97,37 @@ pub fn pick_ico_file(owner: HWND, title: &str) -> Option<PathBuf> {
         };
         show_picker(&dlg, owner, title)
     })
+}
+
+pub fn pick_files(owner: HWND, title: &str) -> Vec<PathBuf> {
+    with_com(|| {
+        // SAFETY: 所有者和标题在同步调用期间有效，所有 COM 接口在当前单元内释放。
+        let items = unsafe {
+            let dlg: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            dlg.SetOptions(
+                dlg.GetOptions().ok()?
+                    | FOS_ALLOWMULTISELECT
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_FILEMUSTEXIST,
+            )
+            .ok()?;
+            dlg.SetTitle(windows::core::PCWSTR(to_wide(title).as_ptr()))
+                .ok()?;
+            dlg.Show(Some(owner)).ok()?;
+            dlg.GetResults().ok()?
+        };
+        // SAFETY: 结果数组在遍历期间存活，索引小于返回的项目数。
+        let count = unsafe { items.GetCount() }.ok()?;
+        (0..count)
+            .map(|i| {
+                // SAFETY: 索引来自同一结果数组的有效范围。
+                let item = unsafe { items.GetItemAt(i) }.ok()?;
+                item_path(&item)
+            })
+            .collect::<Option<Vec<_>>>()
+    })
+    .unwrap_or_default()
 }
 
 pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {

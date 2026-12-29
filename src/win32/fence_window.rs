@@ -105,6 +105,7 @@ pub enum FenceEvent {
         bounds: FenceBounds,
         rolled_up: bool,
     },
+    AddFiles(usize),
     Dropped(usize, Vec<PathBuf>),
     RemoveItems(usize, Vec<PathBuf>),
     EnterDirectory(usize, PathBuf),
@@ -1638,6 +1639,9 @@ impl Runtime {
                 if portal {
                     let open = to_wide(i18n::open_portal_folder());
                     let _ = AppendMenuW(menu, MF_STRING, 7, windows::core::PCWSTR(open.as_ptr()));
+                } else {
+                    let add = to_wide(i18n::add_files());
+                    let _ = AppendMenuW(menu, MF_STRING, 8, windows::core::PCWSTR(add.as_ptr()));
                 }
                 if can_go_up {
                     let root = to_wide(t("回到入口根目录", "Back to Portal Root"));
@@ -1786,6 +1790,7 @@ impl Runtime {
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),
+                8 if !portal => (self.emit)(FenceEvent::AddFiles(id)),
                 7 if portal => (self.emit)(FenceEvent::OpenPortalFolder(id)),
                 6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),
                 28..=31 => (self.emit)(FenceEvent::SetBackdrop(
