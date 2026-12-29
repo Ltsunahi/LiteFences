@@ -229,9 +229,22 @@ pub struct FenceLayout {
     /// 客户区坐标，索引与项目一一对应。绘制时按 viewport 裁剪。
     pub tiles: Vec<RectI>,
     pub scrollbar: Option<RectI>,
+    pub thumb_height: i32,
     pub max_scroll: i32,
     pub scroll_y: i32,
 }
+/// 以滑块中心对齐指针，拖出轨道时停在端点。
+pub fn scroll_from_track_y(layout: &FenceLayout, pointer_y: i32) -> i32 {
+    let v = layout.viewport;
+    let travel = i64::from(v.height - layout.thumb_height);
+    if layout.max_scroll <= 0 || travel <= 0 {
+        return 0;
+    }
+    // 使用两倍坐标保留奇数高度的半像素中心。
+    let offset = 2 * (i64::from(pointer_y) - i64::from(v.y)) - i64::from(layout.thumb_height);
+    ((offset.clamp(0, 2 * travel) * i64::from(layout.max_scroll) + travel) / (2 * travel)) as i32
+}
+
 impl FenceLayout {
     pub fn edge_scroll_delta(&self, x: i32, y: i32, zone: i32, speed: i32) -> i32 {
         let v = self.viewport;
@@ -338,6 +351,12 @@ pub fn compute_fence_layout(
         height,
     };
     layout.max_scroll = max_scroll;
+    if max_scroll > 0 {
+        let len = height as f64;
+        layout.thumb_height = ((len * len / (len + max_scroll as f64)).round() as i32)
+            .max(px(18.))
+            .min(height);
+    }
     layout.scroll_y = scroll_y.clamp(0, max_scroll);
     let tile_w = (width - gap) / cols as i32 - gap;
     layout.tiles = (0..item_count)
@@ -642,6 +661,29 @@ mod tests {
         assert_eq!(rolled.hit_test(10, 50), HitTarget::None);
         assert_eq!(rolled.hit_test(10, 5), HitTarget::Header);
     }
+    #[test]
+    fn scroll_track_positions() {
+        let l = compute_fence_layout(320, 270, 144, Density::Compact, 100, 0, false);
+        let v = l.viewport;
+        assert_eq!(l.thumb_height, 27);
+        assert_eq!(scroll_from_track_y(&l, v.y + 13), 0);
+        assert_eq!(
+            scroll_from_track_y(&l, v.y + v.height / 2),
+            (l.max_scroll + 1) / 2
+        );
+        assert_eq!(scroll_from_track_y(&l, v.bottom() - 13), l.max_scroll);
+        assert_eq!(scroll_from_track_y(&l, i32::MIN), 0);
+        assert_eq!(scroll_from_track_y(&l, i32::MAX), l.max_scroll);
+    }
+
+    #[test]
+    fn scroll_track_without_travel() {
+        for count in [0, 100] {
+            let l = compute_fence_layout(320, 46, 96, Density::Compact, count, 0, false);
+            assert_eq!(scroll_from_track_y(&l, 45), 0);
+        }
+    }
+
     #[test]
     fn scroll() {
         let l = compute_fence_layout(320, 270, 144, Density::Compact, 100, i32::MAX, false);

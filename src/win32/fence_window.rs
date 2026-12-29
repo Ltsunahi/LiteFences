@@ -134,6 +134,7 @@ struct Marquee {
 }
 struct State {
     edge_pointer: Option<(i32, i32)>,
+    scrubbing: bool,
     marquee: Option<Marquee>,
     press: Option<TilePress>,
     insertion: Option<usize>,
@@ -466,6 +467,7 @@ impl FenceWindow {
             high_surrogate: None,
             drop_active: false,
             edge_pointer: None,
+            scrubbing: false,
             marquee: None,
             press: None,
             insertion: None,
@@ -839,6 +841,7 @@ impl Runtime {
         let mut s = self.state.borrow_mut();
         let busy = s.menu_active
             || s.drag.is_some()
+            || s.scrubbing
             || s.marquee.is_some()
             || s.press.is_some()
             || s.resizing
@@ -1120,7 +1123,11 @@ impl Runtime {
             return;
         }
         let mut s = self.state.borrow_mut();
-        if s.layout.tiles.is_empty() || s.marquee.is_some() || s.press.is_some() || s.drag.is_some()
+        if s.layout.tiles.is_empty()
+            || s.scrubbing
+            || s.marquee.is_some()
+            || s.press.is_some()
+            || s.drag.is_some()
         {
             return;
         }
@@ -1177,7 +1184,7 @@ impl Runtime {
             return true;
         }
         let mut s = self.state.borrow_mut();
-        if s.marquee.is_some() || s.press.is_some() || s.drag.is_some() {
+        if s.scrubbing || s.marquee.is_some() || s.press.is_some() || s.drag.is_some() {
             return false;
         }
         let direction = match key {
@@ -1247,8 +1254,9 @@ impl Runtime {
     fn end_press(&self) {
         let mut s = self.state.borrow_mut();
         s.edge_pointer = None;
+        let scrubbing = std::mem::take(&mut s.scrubbing);
         let marquee = s.marquee.take();
-        if s.press.take().is_none() && marquee.is_none() {
+        if s.press.take().is_none() && marquee.is_none() && !scrubbing {
             return;
         }
         s.insertion = None;
@@ -1262,7 +1270,22 @@ impl Runtime {
             }
         }
     }
+    fn scrub(&self, y: i32) {
+        let mut s = self.state.borrow_mut();
+        let scroll = scroll_from_track_y(&s.layout, y);
+        s.scroll_goal = scroll;
+        if s.scroll_y != scroll {
+            s.scroll_y = scroll;
+            s.layout();
+        }
+        drop(s);
+        self.invalidate();
+    }
     fn mouse_move(&self, x: i32, y: i32) {
+        if self.state.borrow().scrubbing {
+            self.scrub(y);
+            return;
+        }
         // SAFETY: 跟踪结构只在本次调用期间使用。
         unsafe {
             let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -1427,6 +1450,16 @@ impl Runtime {
                     }
                 }
                 self.invalidate();
+            }
+            HitTarget::Scrollbar => {
+                s.scrubbing = true;
+                s.hovered_tile = None;
+                drop(s);
+                // SAFETY: 捕获当前窗口的拖动，抬起或取消时由 end_press 释放。
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.scrub(y);
             }
             HitTarget::ContentEmpty => {
                 // SAFETY: 仅在按下时读取 Ctrl，回拖时沿用初始选区。
@@ -1757,7 +1790,11 @@ impl Runtime {
         }
         let s = self.state.borrow();
         let b = s.spec.bounds;
-        if s.over_back(pt.x, pt.y) {
+        // 滑块所在区域优先接收点击，最外侧仍可缩放。
+        if s.over_back(pt.x, pt.y)
+            || (pt.x < b.width - s.px(3)
+                && s.layout.scrollbar.is_some_and(|r| r.contains(pt.x, pt.y)))
+        {
             return LRESULT(HTCLIENT as isize);
         }
         let edge = hit_test_resize_edge(pt.x, pt.y, b.width, b.height, s.px(6));
@@ -1953,7 +1990,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return default();
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            if rt.state.borrow().marquee.is_some() {
+            if rt.state.borrow().scrubbing {
+                if msg == WM_LBUTTONUP {
+                    rt.scrub(y);
+                }
+                rt.end_press();
+            } else if rt.state.borrow().marquee.is_some() {
                 if msg == WM_LBUTTONUP {
                     rt.update_marquee(x, y);
                 }
@@ -1982,7 +2024,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_MOUSEWHEEL => {
             let mut s = rt.state.borrow_mut();
-            if s.marquee.is_none() && s.layout.max_scroll > 0 && s.animation.is_none() {
+            if !s.scrubbing
+                && s.marquee.is_none()
+                && s.layout.max_scroll > 0
+                && s.animation.is_none()
+            {
                 let delta = (w.0 >> 16) as i16 as i32;
                 s.scroll_goal =
                     (s.scroll_goal - delta * s.px(72) / 120).clamp(0, s.layout.max_scroll);

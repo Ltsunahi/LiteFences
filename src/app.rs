@@ -60,6 +60,7 @@ pub(crate) fn search_result(path: PathBuf, reveal: bool) {
 }
 const SAVE_ICONS: usize = 1;
 const RETRY_DEVICE: usize = 2;
+const DEVICE_REFRESH: usize = 3;
 
 enum Action {
     UpdateResult,
@@ -69,6 +70,8 @@ enum Action {
     ToggleHotkey,
     Search,
     Result(PathBuf, bool),
+    Resume,
+    DevicesChanged,
     DesktopChanged,
     DisplayChanged,
     Fence(usize, FenceEvent),
@@ -89,16 +92,30 @@ fn queue(a: Action) {
 }
 unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER if matches!(w, SAVE_ICONS | RETRY_DEVICE) => {
-            // SAFETY: 控制器仅使用这两个一次性定时器。
+        WM_TIMER if matches!(w, SAVE_ICONS | RETRY_DEVICE | DEVICE_REFRESH) => {
+            // SAFETY: 当前控制器的一次性定时器。
             unsafe {
                 KillTimer(hwnd, w);
             }
-            queue(if w == SAVE_ICONS {
-                Action::SaveIcons
-            } else {
-                Action::RetryDevice
+            queue(match w {
+                SAVE_ICONS => Action::SaveIcons,
+                RETRY_DEVICE => Action::RetryDevice,
+                _ => Action::DevicesChanged,
             });
+        }
+        WM_POWERBROADCAST if matches!(w as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+            queue(Action::Resume)
+        }
+        WM_DEVICECHANGE
+            if matches!(
+                w as u32,
+                DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE | DBT_DEVNODES_CHANGED
+            ) =>
+        {
+            // SAFETY: 同一控制器复用定时器编号，连续广播重置等待时间。
+            if unsafe { SetTimer(hwnd, DEVICE_REFRESH, 300, None) } == 0 {
+                queue(Action::DevicesChanged);
+            }
         }
         WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::SearchHotkey),
         WM_DISPLAYCHANGE => queue(Action::DisplayChanged),
@@ -122,7 +139,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     unsafe {
         PostMessageW(hwnd, WM_NULL, 0, 0);
     }
-    0
+    isize::from(matches!(msg, WM_POWERBROADCAST | WM_DEVICECHANGE))
 }
 struct Controller(HWND);
 impl Controller {
@@ -1292,6 +1309,13 @@ impl App {
         }
         Ok(true)
     }
+    fn pin_visible(&self) {
+        if !self.hidden {
+            for w in self.windows.borrow().iter() {
+                host::pin_to_desktop_bottom(w.hwnd());
+            }
+        }
+    }
     fn process(&mut self, a: Action) -> io::Result<bool> {
         match a {
             Action::UpdateResult => self.update_result(),
@@ -1323,6 +1347,14 @@ impl App {
                     save_to_path(&self.path, &self.config)?;
                 }
             }
+            Action::Resume | Action::DevicesChanged => {
+                if matches!(a, Action::Resume) {
+                    self.pin_visible();
+                }
+                // 盘符未变时原来的目录监听句柄也可能已失效。
+                self.watcher = None;
+                queue(Action::DesktopChanged);
+            }
             Action::DesktopChanged => {
                 self.refresh()?;
                 if let Some(search) = self.search.as_mut() {
@@ -1344,11 +1376,7 @@ impl App {
                 if self.flag.is_file() {
                     host::toggle_native_desktop_icons(true, &self.flag);
                 }
-                if !self.hidden {
-                    for w in self.windows.borrow().iter() {
-                        host::pin_to_desktop_bottom(w.hwnd());
-                    }
-                }
+                self.pin_visible();
             }
         }
         Ok(true)

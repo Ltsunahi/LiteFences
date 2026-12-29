@@ -27,6 +27,11 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+pub(super) fn row_bounds(index: usize, width: f32, scale: f32) -> [f32; 4] {
+    let y = (62. + 48. * index as f32) * scale;
+    [9. * scale, y, width - 9. * scale, y + 46. * scale]
+}
+
 const UPDATE: u32 = WM_APP + 5;
 thread_local! {
     static COLORS: Cell<(u32,u32)> = const { Cell::new((0,0)) };
@@ -386,13 +391,24 @@ impl QuickSearch {
         if msg.hwnd == self.window.hwnd {
             match msg.message {
                 UPDATE => self.filter(None)?,
-                WM_LBUTTONUP => {
-                    let y = (msg.lParam >> 16) as i16 as f32 / self.scale;
-                    if y >= 62. {
-                        let index = ((y - 62.) / 48.) as usize;
-                        if index < self.matches.len() {
+                WM_MOUSEMOVE | WM_LBUTTONUP => {
+                    let x = msg.lParam as i16 as f32;
+                    let y = (msg.lParam >> 16) as i16 as f32;
+                    if let Some(index) = (0..self.matches.len()).find(|&i| {
+                        let [left, top, right, bottom] =
+                            row_bounds(i, self.size.0 as f32, self.scale);
+                        (left..right).contains(&x) && (top..bottom).contains(&y)
+                    }) {
+                        if msg.message == WM_LBUTTONUP {
                             self.selected = index;
-                            self.accept(false);
+                            self.accept(
+                                msg.wParam
+                                    & windows::Win32::System::SystemServices::MK_CONTROL.0 as usize
+                                    != 0,
+                            );
+                        } else if self.selected != index {
+                            self.selected = index;
+                            self.draw()?;
                         }
                     }
                 }

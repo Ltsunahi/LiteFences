@@ -397,11 +397,10 @@ impl FenceSurface {
                 );
             }
             for (i, row) in rows.iter().enumerate() {
-                let y = (62. + 48. * i as f32) * d;
-                let bottom = y + 46. * d;
+                let [left, y, right, bottom] = super::quick_search::row_bounds(i, w, d);
                 if i == selected {
                     dc.FillRoundedRectangle(
-                        &round(rect(9. * d, y, w - 9. * d, bottom), 6. * d),
+                        &round(rect(left, y, right, bottom), 6. * d),
                         ink(p.tile_selected),
                     );
                     dc.FillRoundedRectangle(
@@ -733,13 +732,9 @@ impl FenceSurface {
                     );
                 }
                 dc.PopAxisAlignedClip();
-                if layout.max_scroll > 0
-                    && let Some(track) = layout.scrollbar
-                {
-                    let len = track.height as f32;
-                    let thumb = (len * len / (len + layout.max_scroll as f32))
-                        .max(18. * d)
-                        .min(len);
+                if layout.max_scroll > 0 && layout.scrollbar.is_some() {
+                    let len = layout.viewport.height as f32;
+                    let thumb = layout.thumb_height as f32;
                     let y = top + (len - thumb) * layout.scroll_y as f32 / layout.max_scroll as f32;
                     dc.FillRoundedRectangle(
                         &round(rect(w - 7. * d, y, w - 4. * d, y + thumb), 1.5 * d),
