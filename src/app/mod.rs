@@ -217,6 +217,7 @@ struct App {
     watcher: Option<watcher::DesktopWatcher>,
     watched_dirs: Vec<PathBuf>,
     desktop: HashSet<String>,
+    active_hotkeys: hooks::ActiveHotkeys,
     mouse_hook: Option<hooks::MouseHook>,
     // 同一次导入内的普通编辑保留实时设置与使用次数，跨导入撤销则恢复完整快照。
     revision: Revision,
@@ -491,12 +492,13 @@ impl App {
         items: Vec<FenceItem>,
         can_go_up: bool,
     ) -> io::Result<()> {
-        let (color, opacity_override) = if let Some(group) = self.config.groups.get(id) {
-            (&group.color, group.opacity)
-        } else {
-            let portal = &self.config.portals[id - self.config.groups.len()];
-            (&portal.color, portal.opacity)
-        };
+        let (color, opacity_override, backdrop_override) =
+            if let Some(group) = self.config.groups.get(id) {
+                (&group.color, group.opacity, group.backdrop)
+            } else {
+                let portal = &self.config.portals[id - self.config.groups.len()];
+                (&portal.color, portal.opacity, portal.backdrop)
+            };
         let spec = FenceSpec {
             is_default: groups::fallback_index(&self.config) == Some(id),
             id,
@@ -506,6 +508,7 @@ impl App {
             })?,
             rolled_up,
             opacity_override,
+            backdrop_override,
             items,
             can_go_up,
             is_portal: id >= self.config.groups.len(),
@@ -603,16 +606,24 @@ impl App {
     }
     fn bind_inputs(&mut self) {
         let hwnd = self.hwnd;
-        hooks::unregister_hotkey(windows::Win32::Foundation::HWND(hwnd), 1);
+        let owner = windows::Win32::Foundation::HWND(hwnd);
+        hooks::unregister_hotkey(owner, 1);
+        hooks::unregister_hotkey(owner, hooks::SEARCH_ID);
         self.mouse_hook = None;
         let s = &self.config.settings;
-        if !hooks::register_hotkey(
-            windows::Win32::Foundation::HWND(hwnd),
-            1,
-            s.hotkey_modifiers,
-            s.hotkey_key,
-        ) {
-            log("快捷键注册失败");
+        self.active_hotkeys.hide =
+            hooks::register_hotkey(owner, 1, s.hotkey_modifiers, s.hotkey_key);
+        if !self.active_hotkeys.hide {
+            log("隐藏快捷键注册失败");
+        }
+        self.active_hotkeys.search = hooks::register_hotkey(
+            owner,
+            hooks::SEARCH_ID,
+            s.search_hotkey_modifiers,
+            s.search_hotkey_key,
+        );
+        if !self.active_hotkeys.search {
+            log("快速搜索快捷键注册失败");
         }
         self.mouse_hook = if s.double_click_hide {
             let hook = hooks::MouseHook::install(hwnd);
@@ -945,6 +956,21 @@ impl App {
             CopyPaths(paths) => {
                 shell::copy_paths_to_clipboard(&paths);
             }
+            SetBackdrop(id, backdrop) => {
+                let before = self.config.clone();
+                if id < n {
+                    self.config.groups[id].backdrop = backdrop;
+                } else {
+                    self.config.portals[id - n].backdrop = backdrop;
+                }
+                if before != self.config {
+                    self.undo.push((before, self.revision));
+                    if let Some(window) = self.windows.borrow().get(id) {
+                        window.set_backdrop(backdrop);
+                    }
+                    self.save();
+                }
+            }
             SetOpacity(id, opacity) => {
                 let before = self.config.clone();
                 if id < n {
@@ -1080,28 +1106,61 @@ impl App {
         }
     }
 
-    fn change_hotkey(&mut self) {
+    fn change_hotkey(&mut self, search: bool) {
         let owner = windows::Win32::Foundation::HWND(self.hwnd);
         let s = &self.config.settings;
-        let old = (s.hotkey_modifiers, s.hotkey_key);
+        let hide_keys = (s.hotkey_modifiers, s.hotkey_key);
+        let search_keys = (s.search_hotkey_modifiers, s.search_hotkey_key);
+        let (id, title, old, other, active) = if search {
+            (
+                hooks::SEARCH_ID,
+                i18n::search_hotkey_title(),
+                search_keys,
+                hide_keys,
+                &mut self.active_hotkeys.search,
+            )
+        } else {
+            (
+                1,
+                t("修改隐藏快捷键", "Change Quick-Hide Hotkey"),
+                hide_keys,
+                search_keys,
+                &mut self.active_hotkeys.hide,
+            )
+        };
         let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
-        let Some(keys) = dialog::prompt_hotkey(owner, old.0, old.1, dark) else {
+        let Some(keys) = dialog::prompt_hotkey(owner, title, old.0, old.1, dark) else {
             return;
         };
-        if keys == old {
+        if keys == other {
+            self.message(
+                t(
+                    "搜索和隐藏快捷键不能相同。",
+                    "Quick Search and Quick Hide must use different hotkeys.",
+                ),
+                MB_ICONWARNING,
+            );
             return;
         }
-        hooks::unregister_hotkey(owner, 1);
-        let error = if hooks::register_hotkey(owner, 1, keys.0, keys.1) {
-            let s = &mut self.config.settings;
-            (s.hotkey_modifiers, s.hotkey_key) = keys;
-            let Err(e) = save_to_path(&self.path, &self.config) else {
+        if keys == old && *active {
+            return;
+        }
+        hooks::unregister_hotkey(owner, id);
+        let error = if hooks::register_hotkey(owner, id, keys.0, keys.1) {
+            let mut updated = self.config.clone();
+            let s = &mut updated.settings;
+            if search {
+                (s.search_hotkey_modifiers, s.search_hotkey_key) = keys;
+            } else {
+                (s.hotkey_modifiers, s.hotkey_key) = keys;
+            }
+            let Err(e) = save_to_path(&self.path, &updated) else {
+                self.config.settings = updated.settings;
+                *active = true;
                 return;
             };
             log(&format!("保存快捷键失败 {e}"));
-            let s = &mut self.config.settings;
-            (s.hotkey_modifiers, s.hotkey_key) = old;
-            hooks::unregister_hotkey(owner, 1);
+            hooks::unregister_hotkey(owner, id);
             t(
                 "无法保存快捷键设置。",
                 "Could not save the hotkey settings.",
@@ -1112,7 +1171,8 @@ impl App {
                 "This hotkey is unavailable. Try another combination.",
             )
         };
-        if !hooks::register_hotkey(owner, 1, old.0, old.1) {
+        *active = hooks::register_hotkey(owner, id, old.0, old.1);
+        if !*active {
             self.message(
                 t(
                     "修改失败，原快捷键也无法注册。请重新设置。",
@@ -1184,12 +1244,12 @@ impl App {
             &store.snapshots,
             self.hidden,
             icons,
-            self.undo.can_undo(),
-            self.undo.can_redo(),
+            (self.undo.can_undo(), self.undo.can_redo()),
+            &self.active_hotkeys,
         );
         let s = &mut self.config.settings;
         match cmd {
-            tray::HOTKEY => self.change_hotkey(),
+            tray::HOTKEY | tray::SEARCH_HOTKEY => self.change_hotkey(cmd == tray::SEARCH_HOTKEY),
             tray::CHECK_UPDATE => {
                 if let Some(check) = &mut self.update_check {
                     check.request_feedback();
@@ -1295,6 +1355,7 @@ impl App {
                         collapsed: false,
                         color: None,
                         opacity: None,
+                        backdrop: None,
                     });
                     self.dirs.push(dir);
                     self.rebuild()?;
@@ -1530,6 +1591,7 @@ pub fn run(reset: bool) -> io::Result<()> {
             .map(|p| PathBuf::from(&p.dir))
             .collect(),
         config,
+        active_hotkeys: hooks::ActiveHotkeys::default(),
         mouse_hook: None,
         revision: Revision::default(),
         undo: UndoStack::new(20),
@@ -1548,9 +1610,6 @@ pub fn run(reset: bool) -> io::Result<()> {
         tray::migrate_autostart();
     }
     app.bind_inputs();
-    if !hooks::register_search(hwnd) {
-        log("快速搜索快捷键注册失败");
-    }
     host::toggle_native_desktop_icons(false, &app.flag);
     app.maintenance();
     if app.config.settings.check_updates {

@@ -108,6 +108,7 @@ pub const ICONS: usize = 4;
 pub const START: usize = 5;
 pub const EXPORT: usize = 46;
 pub const IMPORT: usize = 47;
+pub const SEARCH_HOTKEY: usize = 78;
 pub const HOTKEY: usize = 48;
 pub const CHECK_UPDATE: usize = 49;
 pub const CONFIG: usize = 6;
@@ -174,8 +175,8 @@ pub(crate) fn menu(
     snapshots: &[crate::model::snapshots::LayoutSnapshot],
     hidden: bool,
     icons: bool,
-    undo: bool,
-    redo: bool,
+    (undo, redo): (bool, bool),
+    active: &super::hooks::ActiveHotkeys,
 ) -> usize {
     let s = &config.settings;
     theme::enable_native_dark_menus(theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark);
@@ -185,30 +186,49 @@ pub(crate) fn menu(
         if m.is_null() {
             return 0;
         }
+        let hint = |label: &str, active: bool, modifiers, key| {
+            if active {
+                format!(
+                    "{}\t{}",
+                    label,
+                    crate::model::version::format_hotkey(modifiers, key)
+                )
+            } else {
+                label.to_owned()
+            }
+        };
+        let toggle = if hidden {
+            t("显示分区", "Show Fences")
+        } else {
+            t("隐藏分区", "Hide Fences")
+        };
         item(
             m,
             TOGGLE,
-            if hidden {
-                t("显示全部分组", "Show all fences")
-            } else {
-                t("隐藏全部分组", "Hide all fences")
-            },
+            &hint(toggle, active.hide, s.hotkey_modifiers, s.hotkey_key),
             false,
         );
         item(
             m,
             SEARCH,
-            t("快速搜索…\tCtrl+Alt+F", "Quick search…\tCtrl+Alt+F"),
+            &hint(
+                t("快速搜索", "Quick Search"),
+                active.search,
+                s.search_hotkey_modifiers,
+                s.search_hotkey_key,
+            ),
             false,
         );
         item(
             m,
             HOTKEY,
-            &format!(
-                "{}\t{}",
-                t("修改隐藏快捷键…", "Change Quick-Hide Hotkey..."),
-                crate::model::version::format_hotkey(s.hotkey_modifiers, s.hotkey_key)
-            ),
+            t("修改隐藏快捷键…", "Change Quick-Hide Hotkey..."),
+            false,
+        );
+        item(
+            m,
+            SEARCH_HOTKEY,
+            t("修改搜索快捷键…", "Change Search Hotkey..."),
             false,
         );
         item(
@@ -279,7 +299,7 @@ pub(crate) fn menu(
             m,
             t("背景材质", "Backdrop"),
             10,
-            ["Acrylic", "Mica", "Mica Alt"],
+            i18n::material_labels(),
             s.backdrop as usize,
         );
         submenu(

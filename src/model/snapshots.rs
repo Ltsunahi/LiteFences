@@ -78,6 +78,7 @@ mod tests {
                 collapsed: true,
                 color: None,
                 opacity: None,
+                backdrop: None,
             }],
             ..Config::default()
         }

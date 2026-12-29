@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::i18n::{self, t};
 use crate::model::{
-    config::{FenceBounds, SettingsSection},
+    config::{BackdropStyle, FenceBounds, SettingsSection},
     layout::*,
     rules::find_typeahead_match,
 };
@@ -52,6 +52,7 @@ pub struct FenceSpec {
     /// 始终传入展开时的尺寸。
     pub bounds: FenceBounds,
     pub rolled_up: bool,
+    pub backdrop_override: Option<BackdropStyle>,
     pub opacity_override: Option<f32>,
     pub items: Vec<FenceItem>,
     pub accent_override: Option<ColorRgba>,
@@ -67,6 +68,7 @@ impl FenceSpec {
 }
 #[derive(Debug)]
 pub enum FenceEvent {
+    SetBackdrop(usize, Option<BackdropStyle>),
     SetOpacity(usize, Option<f32>),
     DeviceLost,
     ReorderItems {
@@ -662,6 +664,10 @@ impl FenceWindow {
         }
         self.inner.invalidate();
     }
+    pub fn set_backdrop(&self, backdrop: Option<BackdropStyle>) {
+        self.inner.state.borrow_mut().spec.backdrop_override = backdrop;
+        self.inner.material();
+    }
     pub fn set_opacity(&self, opacity: Option<f32>) {
         let mut s = self.inner.state.borrow_mut();
         s.spec.opacity_override = opacity;
@@ -712,7 +718,10 @@ impl Runtime {
     fn material(&self) {
         let (style, dark) = {
             let s = self.state.borrow();
-            (s.spec.settings.backdrop, s.palette.is_dark)
+            (
+                s.spec.backdrop_override.unwrap_or(s.spec.settings.backdrop),
+                s.palette.is_dark,
+            )
         };
         dwm::apply_window_material(self.hwnd, style, dark, None);
         if let Some(tip) = &self.tooltip {
@@ -1524,6 +1533,7 @@ impl Runtime {
         let can_go_up = portal && s.spec.can_go_up;
         let rules = !portal && !s.spec.is_default;
         let opacity = s.spec.opacity_override;
+        let backdrop = s.spec.backdrop_override;
         let fold = if s.spec.rolled_up {
             t("展开", "Expand")
         } else {
@@ -1537,6 +1547,8 @@ impl Runtime {
         } else {
             vec![]
         };
+        const MATERIAL_BASE: usize = 28;
+        let material_at = |i: usize| i.checked_sub(1).map(|j| super::tray::MATERIALS[j]);
         const OPACITY_BASE: usize = 23;
         let opacity_at = |i: usize| i.checked_sub(1).map(|j| super::tray::OPACITIES[j]);
         const NEW_GROUP: usize = 30;
@@ -1645,6 +1657,8 @@ impl Runtime {
                     ]
                 };
                 let [light, balanced, frosted, solid] = i18n::opacity_labels();
+                let [acrylic, mica, alt] = i18n::material_labels();
+                let materials = [t("跟随全局", "Follow Global"), acrylic, mica, alt];
                 let opacity_labels = [
                     t("跟随全局", "Follow Global"),
                     light,
@@ -1666,6 +1680,7 @@ impl Runtime {
                             t("青色", "Cyan"),
                         ][..],
                     ),
+                    (t("材质", "Material"), MATERIAL_BASE, &materials[..]),
                     (t("透明度", "Opacity"), OPACITY_BASE, &opacity_labels[..]),
                     (t("排序方式", "Sort by"), 20, &sorts[..]),
                 ] {
@@ -1673,7 +1688,9 @@ impl Runtime {
                         for (i, label) in entries.iter().enumerate() {
                             let _ = AppendMenuW(
                                 sub,
-                                if base == OPACITY_BASE && opacity == opacity_at(i) {
+                                if (base == OPACITY_BASE && opacity == opacity_at(i))
+                                    || (base == MATERIAL_BASE && backdrop == material_at(i))
+                                {
                                     MF_CHECKED
                                 } else {
                                     MF_STRING
@@ -1771,6 +1788,10 @@ impl Runtime {
                 5 => (self.emit)(FenceEvent::Delete(id)),
                 7 if portal => (self.emit)(FenceEvent::OpenPortalFolder(id)),
                 6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),
+                28..=31 => (self.emit)(FenceEvent::SetBackdrop(
+                    id,
+                    material_at(cmd as usize - MATERIAL_BASE),
+                )),
                 23..=27 => (self.emit)(FenceEvent::SetOpacity(
                     id,
                     opacity_at(cmd as usize - OPACITY_BASE),

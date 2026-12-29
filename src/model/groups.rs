@@ -56,6 +56,7 @@ pub fn new_group(name: String) -> GroupEntry {
         rules: vec![],
         color: None,
         opacity: None,
+        backdrop: None,
         bounds: None,
     }
 }

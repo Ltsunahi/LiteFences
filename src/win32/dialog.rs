@@ -143,6 +143,7 @@ pub fn prompt_text(
 
 pub fn prompt_hotkey(
     owner: HWND,
+    title: &str,
     current_modifiers: u32,
     current_vk: u32,
     is_dark: bool,
@@ -150,7 +151,7 @@ pub fn prompt_hotkey(
     let mut keys = (current_modifiers, current_vk);
     prompt_input(
         owner,
-        t("修改隐藏快捷键", "Change Quick-Hide Hotkey"),
+        title,
         t(
             "请按下包含 Ctrl、Alt、Shift 或 Win 的组合键。",
             "Press a key with Ctrl, Alt, Shift or Win.",

@@ -22,6 +22,18 @@ pub fn quick_search_hint() -> &'static str {
     )
 }
 
+pub fn material_labels() -> [&'static str; 3] {
+    [
+        t("亚克力", "Acrylic"),
+        t("云母", "Mica"),
+        t("云母强调", "Mica Alt"),
+    ]
+}
+
+pub fn search_hotkey_title() -> &'static str {
+    t("修改搜索快捷键", "Change Search Hotkey")
+}
+
 pub fn opacity_labels() -> [&'static str; 4] {
     [
         t("通透", "Translucent"),

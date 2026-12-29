@@ -40,6 +40,10 @@ pub struct UsageEntry {
 pub struct SettingsSection {
     pub hotkey_modifiers: u32,
     pub hotkey_key: u32,
+    #[serde(default = "default_search_modifiers")]
+    pub search_hotkey_modifiers: u32,
+    #[serde(default = "default_search_key")]
+    pub search_hotkey_key: u32,
     pub theme: String,
     pub lang: String,
     /// 是否自动检查更新；旧配置没有这个字段时补 true。
@@ -68,9 +72,18 @@ fn default_true() -> bool {
     true
 }
 
+fn default_search_modifiers() -> u32 {
+    3
+}
+fn default_search_key() -> u32 {
+    0x46
+}
+
 impl Default for SettingsSection {
     fn default() -> Self {
         Self {
+            search_hotkey_modifiers: default_search_modifiers(),
+            search_hotkey_key: default_search_key(),
             hotkey_modifiers: 0x0003, // Ctrl + Alt
             hotkey_key: 0x20,         // Space
             theme: "space".to_string(),
@@ -119,6 +132,8 @@ pub struct GroupEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<BackdropStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<FenceBounds>,
 }
 
@@ -128,6 +143,8 @@ pub struct PortalEntry {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<BackdropStyle>,
     pub dir: String,
     #[serde(default)]
     pub name: String,
@@ -343,6 +360,31 @@ mod tests {
     }
 
     #[test]
+    fn fence_backdrop_round_trip() {
+        let mut config: Config = serde_json::from_str(LEGACY).unwrap();
+        assert_eq!(config.groups[0].backdrop, None);
+        assert_eq!(config.portals[0].backdrop, None);
+        let saved = serde_json::to_value(&config).unwrap();
+        for key in ["groups", "portals"] {
+            assert!(saved[key][0].get("backdrop").is_none());
+        }
+        config.groups[0].backdrop = Some(BackdropStyle::Mica);
+        config.portals[0].backdrop = Some(BackdropStyle::MicaAlt);
+        let json = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), config);
+    }
+
+    #[test]
+    fn legacy_search_hotkey() {
+        let mut config: Config = serde_json::from_str(LEGACY).unwrap();
+        let s = &mut config.settings;
+        assert_eq!((s.search_hotkey_modifiers, s.search_hotkey_key), (3, 0x46));
+        (s.search_hotkey_modifiers, s.search_hotkey_key) = (6, 0x4b);
+        let json = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), config);
+    }
+
+    #[test]
     fn legacy_round_trip() {
         let mut c: Config = serde_json::from_str(LEGACY).unwrap();
         assert!(!c.settings.ignore_fullscreen);
@@ -360,6 +402,8 @@ mod tests {
             Some(serde_json::Value::Bool(false))
         );
         for key in [
+            "search_hotkey_modifiers",
+            "search_hotkey_key",
             "backdrop",
             "theme_mode",
             "hover_unroll",
