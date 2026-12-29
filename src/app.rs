@@ -8,7 +8,7 @@ use crate::{
         fence_window::*,
         hooks,
         quick_search::QuickSearch,
-        shell, theme, to_wide, tray, watcher,
+        shell, theme, to_wide, tray, update, watcher,
     },
 };
 use std::{
@@ -55,6 +55,7 @@ const SAVE_ICONS: usize = 1;
 const RETRY_DEVICE: usize = 2;
 
 enum Action {
+    UpdateResult,
     SaveIcons,
     RetryDevice,
     Search,
@@ -92,6 +93,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         }
         WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::Search),
         WM_DISPLAYCHANGE => queue(Action::DisplayChanged),
+        update::WM_APP_UPDATE_RESULT => queue(Action::UpdateResult),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::Toggle),
         hooks::WM_APP_QUICK_HIDE => queue(Action::Toggle),
@@ -165,6 +167,7 @@ impl Drop for Controller {
 struct App {
     search: Option<QuickSearch>,
     cache: Rc<RefCell<IconCache>>,
+    update_rx: Option<std::sync::mpsc::Receiver<Option<update::Release>>>,
     save_pending: bool,
     device_lost: bool,
     retry_pending: bool,
@@ -877,6 +880,98 @@ impl App {
             self.save();
         }
     }
+    fn message(&self, text: &str, style: MESSAGEBOX_STYLE) -> i32 {
+        // SAFETY: 同步消息框返回前控制器及宽字符串均有效。
+        unsafe {
+            MessageBoxW(
+                self.hwnd,
+                to_wide(text).as_ptr(),
+                to_wide("LiteFences").as_ptr(),
+                style,
+            )
+        }
+    }
+
+    fn change_hotkey(&mut self) {
+        let owner = windows::Win32::Foundation::HWND(self.hwnd);
+        let s = &self.config.settings;
+        let old = (s.hotkey_modifiers, s.hotkey_key);
+        let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+        let Some(keys) = dialog::prompt_hotkey(owner, old.0, old.1, dark) else {
+            return;
+        };
+        if keys == old {
+            return;
+        }
+        hooks::unregister_hotkey(owner, 1);
+        let error = if hooks::register_hotkey(owner, 1, keys.0, keys.1) {
+            let s = &mut self.config.settings;
+            (s.hotkey_modifiers, s.hotkey_key) = keys;
+            let Err(e) = save_to_path(&self.path, &self.config) else {
+                return;
+            };
+            log(&format!("保存快捷键失败 {e}"));
+            let s = &mut self.config.settings;
+            (s.hotkey_modifiers, s.hotkey_key) = old;
+            hooks::unregister_hotkey(owner, 1);
+            t(
+                "无法保存快捷键设置。",
+                "Could not save the hotkey settings.",
+            )
+        } else {
+            t(
+                "快捷键已被占用或不可用，请尝试其他组合。",
+                "This hotkey is unavailable. Try another combination.",
+            )
+        };
+        if !hooks::register_hotkey(owner, 1, old.0, old.1) {
+            self.message(
+                t(
+                    "修改失败，原快捷键也无法注册。请重新设置。",
+                    "Could not change or restore the hotkey. Choose another combination.",
+                ),
+                MB_ICONWARNING,
+            );
+        } else {
+            self.message(error, MB_ICONWARNING);
+        }
+    }
+
+    fn update_result(&mut self) {
+        let Some(release) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.update_rx = None;
+        let Some(release) = release else {
+            self.message(
+                t(
+                    "无法从 GitHub 获取版本信息，请检查网络或稍后重试。",
+                    "Could not reach GitHub Releases. Check your connection or try again later.",
+                ),
+                MB_ICONWARNING,
+            );
+            return;
+        };
+        let tag = release.tag_name;
+        if crate::model::version::is_newer_version(env!("CARGO_PKG_VERSION"), &tag) {
+            let prompt = t(
+                &format!("发现新版本 {tag}，是否打开 GitHub 发布页？"),
+                &format!("Version {tag} is available. Open the GitHub release page?"),
+            )
+            .to_owned();
+            if self.message(&prompt, MB_YESNO | MB_ICONINFORMATION) == IDYES
+                && !shell::open_url(&release.html_url)
+            {
+                self.message(
+                    t("无法打开发布页。", "Could not open the release page."),
+                    MB_ICONWARNING,
+                );
+            }
+        } else {
+            self.message(t("已是最新版本", "Already up to date"), MB_ICONINFORMATION);
+        }
+    }
+
     fn menu(&mut self) -> io::Result<bool> {
         let icons = self.flag.is_file();
         let cmd = tray::menu(
@@ -889,6 +984,11 @@ impl App {
         );
         let s = &mut self.config.settings;
         match cmd {
+            tray::HOTKEY => self.change_hotkey(),
+            tray::CHECK_UPDATE => {
+                self.update_rx
+                    .get_or_insert_with(|| update::check(self.hwnd));
+            }
             tray::HOVER => s.hover_unroll = !s.hover_unroll,
             tray::SEARCH => queue(Action::Search),
             tray::TOGGLE => self.toggle_quick_hide(),
@@ -998,6 +1098,7 @@ impl App {
     }
     fn process(&mut self, a: Action) -> io::Result<bool> {
         match a {
+            Action::UpdateResult => self.update_result(),
             Action::SaveIcons => {
                 self.save_pending = false;
                 self.save_icons();
@@ -1075,6 +1176,7 @@ pub fn run() -> io::Result<()> {
         cache: Rc::new(RefCell::new(IconCache::load(
             &config_dir().join("icons.bin"),
         ))),
+        update_rx: None,
         save_pending: false,
         device_lost: false,
         retry_pending: false,

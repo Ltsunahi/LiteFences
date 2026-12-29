@@ -97,6 +97,8 @@ pub const ICONS: usize = 4;
 pub const START: usize = 5;
 pub const EXPORT: usize = 46;
 pub const IMPORT: usize = 47;
+pub const HOTKEY: usize = 48;
+pub const CHECK_UPDATE: usize = 49;
 pub const CONFIG: usize = 6;
 pub const QUIT: usize = 7;
 pub const PORTAL: usize = 40;
@@ -176,6 +178,16 @@ pub(crate) fn menu(
             m,
             SEARCH,
             t("快速搜索…\tCtrl+Alt+F", "Quick search…\tCtrl+Alt+F"),
+            false,
+        );
+        item(
+            m,
+            HOTKEY,
+            &format!(
+                "{}\t{}",
+                t("修改隐藏快捷键…", "Change Quick-Hide Hotkey..."),
+                crate::model::version::format_hotkey(s.hotkey_modifiers, s.hotkey_key)
+            ),
             false,
         );
         item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
@@ -260,6 +272,12 @@ pub(crate) fn menu(
             m,
             CONFIG,
             t("打开配置文件夹", "Open settings folder"),
+            false,
+        );
+        item(
+            m,
+            CHECK_UPDATE,
+            t("检查更新…", "Check for Updates..."),
             false,
         );
         item(m, QUIT, t("退出", "Exit"), false);

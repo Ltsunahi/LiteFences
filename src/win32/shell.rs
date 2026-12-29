@@ -288,6 +288,11 @@ fn execute(path: &Path, verb: PCWSTR) -> bool {
     // SAFETY: 动词和路径在同步 Shell 调用结束前有效。
     with_com(|| unsafe { ShellExecuteExW(&mut info).is_ok() })
 }
+pub fn open_url(url: &str) -> bool {
+    url.starts_with("https://github.com/Ltsunahi/LiteFences/releases/")
+        && !url.contains(char::is_control)
+        && execute(Path::new(url), w!("open"))
+}
 pub fn open_item(path: &Path) -> bool {
     execute(path, PCWSTR::null())
 }

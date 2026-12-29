@@ -1,5 +1,8 @@
 use super::{to_wide, with_com};
-use crate::model::i18n::t;
+use crate::model::{
+    i18n::t,
+    version::{format_hotkey, is_valid_hotkey},
+};
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -135,6 +138,47 @@ pub fn prompt_text(
     initial: &str,
     is_dark: bool,
 ) -> Option<String> {
+    prompt_input(owner, title, prompt, initial, is_dark, None)
+}
+
+pub fn prompt_hotkey(
+    owner: HWND,
+    current_modifiers: u32,
+    current_vk: u32,
+    is_dark: bool,
+) -> Option<(u32, u32)> {
+    let mut keys = (current_modifiers, current_vk);
+    prompt_input(
+        owner,
+        t("修改隐藏快捷键", "Change Quick-Hide Hotkey"),
+        t(
+            "请按下包含 Ctrl、Alt、Shift 或 Win 的组合键。",
+            "Press a key with Ctrl, Alt, Shift or Win.",
+        ),
+        &format_hotkey(keys.0, keys.1),
+        is_dark,
+        Some(&mut keys),
+    )?;
+    is_valid_hotkey(keys.0, keys.1).then_some(keys)
+}
+
+fn held_modifiers() -> u32 {
+    // SAFETY: 只查询本线程消息队列对应的按键状态。
+    let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
+    u32::from(down(VK_MENU))
+        | (u32::from(down(VK_CONTROL)) << 1)
+        | (u32::from(down(VK_SHIFT)) << 2)
+        | (u32::from(down(VK_LWIN) || down(VK_RWIN)) << 3)
+}
+
+fn prompt_input(
+    owner: HWND,
+    title: &str,
+    prompt: &str,
+    initial: &str,
+    is_dark: bool,
+    mut recording: Option<&mut (u32, u32)>,
+) -> Option<String> {
     let owner = owner.0;
     let class = to_wide("LiteFences.Input");
     // SAFETY: 类名在创建期间有效，窗口过程与模块同寿命。
@@ -203,7 +247,14 @@ pub fn prompt_text(
             "EDIT",
             initial,
             100,
-            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            WS_TABSTOP
+                | WS_BORDER
+                | ES_AUTOHSCROLL as u32
+                | if recording.is_some() {
+                    ES_READONLY as u32
+                } else {
+                    0
+                },
             18,
             48,
             392,
@@ -269,11 +320,34 @@ pub fn prompt_text(
     let mut done = false;
     let mut answer = None;
     while !done {
+        // SAFETY: 本线程消息存储在整个分派期间有效。
+        if unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } <= 0 {
+            break;
+        }
+        if let Some(keys) = recording.as_deref_mut() {
+            // 本程序已注册的组合键由系统转换为热键消息，录制期间不执行。
+            let hotkey = msg.hwnd == owner && msg.message == WM_HOTKEY;
+            let keydown = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+                // SAFETY: 仅检查消息是否来自对话框或其子控件。
+                && (msg.hwnd == hwnd || unsafe { IsChild(hwnd, msg.hwnd) } != 0);
+            if hotkey || keydown {
+                let (mods, vk) = if hotkey {
+                    (msg.lParam as u32 & 15, (msg.lParam as u32) >> 16)
+                } else {
+                    (held_modifiers(), msg.wParam as u32)
+                };
+                if is_valid_hotkey(mods, vk) {
+                    *keys = (mods, vk);
+                    // SAFETY: 只读编辑框同步复制组合键名称。
+                    unsafe {
+                        SetWindowTextW(edit, to_wide(format_hotkey(mods, vk)).as_ptr());
+                    }
+                    continue;
+                }
+            }
+        }
         // SAFETY: 本地消息泵仅为此窗口处理对话框导航，保留原生输入法和剪贴板消息。
         unsafe {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
-                break;
-            }
             if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
