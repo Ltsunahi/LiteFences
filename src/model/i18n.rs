@@ -3,6 +3,17 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const LANGUAGES: [&str; 3] = ["auto", "zh", "en"];
 static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
+pub fn open_portal_folder() -> &'static str {
+    t("在资源管理器中打开", "Open Folder in Explorer")
+}
+
+pub fn quick_search_hint() -> &'static str {
+    t(
+        "常用和最近使用 · 搜索名称、拼音或扩展名",
+        "Frequent and recent · Search by name, pinyin, or extension",
+    )
+}
+
 pub fn opacity_labels() -> [&'static str; 4] {
     [
         t("通透", "Translucent"),

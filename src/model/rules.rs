@@ -184,12 +184,28 @@ pub fn find_typeahead_match(labels: &[&str], query: &str, current: Option<usize>
         .map(|(_, _, i)| i)
 }
 
-/// 优先精确名、前缀和子串，再按启动次数及最近使用时间排序。
 pub fn quick_matches<'a>(
     query: &str,
     entries: impl Iterator<Item = (&'a SearchKey, (u32, u64))>,
 ) -> Vec<usize> {
+    ranked_search(query, entries, 8)
+}
+
+/// 空查询按次数、最近使用时间和名称排序，有关键词时优先精确名、前缀和子串。
+pub fn ranked_search<'a>(
+    query: &str,
+    entries: impl Iterator<Item = (&'a SearchKey, (u32, u64))>,
+    limit: usize,
+) -> Vec<usize> {
     let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        let mut hits: Vec<_> = entries
+            .enumerate()
+            .map(|(i, (key, usage))| (Reverse(usage), &key.name, i))
+            .collect();
+        hits.sort_unstable();
+        return hits.into_iter().take(limit).map(|(_, _, i)| i).collect();
+    }
     let mut hits: Vec<_> = entries
         .enumerate()
         .filter(|(_, (key, _))| key.matches_normalized(&q))
@@ -202,7 +218,7 @@ pub fn quick_matches<'a>(
         })
         .collect();
     hits.sort_unstable();
-    hits.into_iter().take(8).map(|(_, i)| i).collect()
+    hits.into_iter().take(limit).map(|(_, i)| i).collect()
 }
 
 #[cfg(test)]
@@ -274,7 +290,16 @@ mod tests {
         }
     }
     #[test]
-    fn ranked_search() {
+    fn empty_query_orders_by_frequency_recency_then_name() {
+        let keys = ["Zulu", "Beta", "Alpha", "Delta", "Echo"].map(|n| SearchKey::new(n, ""));
+        let usage = [(5, 1), (3, 8), (3, 8), (3, 7), (0, 0)];
+        let lookup = |q: &str, limit| ranked_search(q, keys.iter().zip(usage), limit);
+        assert_eq!(lookup("", 8), [0, 2, 1, 3, 4]);
+        assert_eq!(lookup("  \t", 3), [0, 2, 1]);
+        assert!(lookup("", 0).is_empty());
+    }
+    #[test]
+    fn ranked_search_matches() {
         let keys = [
             "My App",
             "Apple",

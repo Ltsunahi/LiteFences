@@ -319,11 +319,14 @@ impl App {
             log(&format!("保存配置失败 {e}"));
         }
     }
-    fn items(&mut self, fallback: usize) -> Vec<Vec<FenceItem>> {
-        let c = &self.config;
+    fn items(
+        c: &mut Config,
+        desktop: &mut HashSet<String>,
+        fallback: usize,
+    ) -> Vec<Vec<FenceItem>> {
         let mut result = vec![vec![]; c.groups.len()];
         let mut entries = shell::enumerate_desktop_entries();
-        self.desktop = entries.iter().map(|e| path_key(&e.path)).collect();
+        *desktop = entries.iter().map(|e| path_key(&e.path)).collect();
         let mut seen: HashSet<_> = c.hidden.iter().map(|p| groups::key(p)).collect();
         let names: HashMap<_, _> = c
             .items
@@ -334,7 +337,7 @@ impl App {
         entries.extend(
             c.custom
                 .iter()
-                .filter(|p| !self.desktop.contains(&groups::key(p)))
+                .filter(|p| !desktop.contains(&groups::key(p)))
                 .map(|p| {
                     let path = PathBuf::from(p);
                     shell::ShellEntry {
@@ -375,16 +378,16 @@ impl App {
                     .and_then(|(i, _)| c.items[*i].icon.as_deref())
                     .filter(|p| !p.trim().is_empty())
                     .map(PathBuf::from),
-                is_offline: !self.desktop.contains(&k) && !e.path.exists(),
+                is_offline: !desktop.contains(&k) && !e.path.exists(),
                 path: e.path,
                 label,
                 is_dir: e.is_dir,
             });
         }
         for (i, name) in unnamed {
-            self.config.items[i].name = name;
+            c.items[i].name = name;
         }
-        self.config.items.extend(discovered);
+        c.items.extend(discovered);
         result
     }
     fn refresh_desktop(&mut self) -> io::Result<()> {
@@ -404,7 +407,7 @@ impl App {
                 *b = FenceWindow::fit_bounds(*b, &areas, &monitors);
             }
         }
-        let items = self.items(fallback);
+        let items = Self::items(&mut self.config, &mut self.desktop, fallback);
         for (i, items) in items.into_iter().enumerate() {
             let g = &self.config.groups[i];
             self.display(i, g.name.clone(), g.bounds, g.collapsed, items, false)?;
@@ -1002,6 +1005,11 @@ impl App {
                     self.portal(i)?;
                 }
             }
+            OpenPortalFolder(id) => {
+                if let Some(dir) = id.checked_sub(n).and_then(|i| self.dirs.get(i)) {
+                    shell::open_item(dir);
+                }
+            }
             GoRoot(id) => {
                 let i = id - n;
                 self.dirs[i] = PathBuf::from(&self.config.portals[i].dir);
@@ -1213,7 +1221,13 @@ impl App {
             tray::ARRANGE => {
                 let mut arranged = self.config.clone();
                 let (area, dpi) = host::primary_work_area();
-                groups::reset_layout(&mut arranged, area, dpi);
+                let counts: Vec<_> = self
+                    .windows
+                    .borrow()
+                    .iter()
+                    .map(FenceWindow::item_count)
+                    .collect();
+                groups::reset_layout(&mut arranged, area, dpi, &counts);
                 if self.config != arranged {
                     self.capture_layout(t("自动排列前", "Before auto-arrange"))?;
                     self.undo
@@ -1419,7 +1433,20 @@ fn reset_layout(path: &Path, config: &mut Config) -> io::Result<()> {
         t("重置布局前", "Before layout reset"),
         config,
     )?;
-    groups::reset_layout(config, area, dpi);
+    let fallback = groups::ensure_fallback(config);
+    // 枚举会补录桌面项目，重置布局只保存窗口位置。
+    let items = App::items(&mut config.clone(), &mut HashSet::new(), fallback);
+    let counts: Vec<_> = items
+        .iter()
+        .map(Vec::len)
+        .chain(
+            config
+                .portals
+                .iter()
+                .map(|p| shell::enumerate_folder_entries(Path::new(&p.dir), usize::MAX).len()),
+        )
+        .collect();
+    groups::reset_layout(config, area, dpi, &counts);
     save_to_path(path, config)
 }
 

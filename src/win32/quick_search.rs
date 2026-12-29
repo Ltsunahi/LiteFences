@@ -5,7 +5,7 @@ use super::{
     theme::{self, FluentPalette},
     to_wide,
 };
-use crate::model::i18n::t;
+use crate::model::i18n::{self, t};
 use crate::model::{
     config::Config,
     groups,
@@ -261,11 +261,7 @@ impl QuickSearch {
                 self.edit,
                 windows::Win32::UI::Controls::EM_SETCUEBANNER,
                 1,
-                to_wide(t(
-                    "搜索名称、拼音或扩展名",
-                    "Search by name, pinyin, or extension",
-                ))
-                .as_ptr() as isize,
+                to_wide(i18n::quick_search_hint()).as_ptr() as isize,
             );
         }
         let previous = self

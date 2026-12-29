@@ -114,6 +114,77 @@ pub fn auto_place_fences(count: usize, area: RectI, dpi: u32) -> Vec<FenceBounds
         .collect()
 }
 
+fn tile_metrics(width: i32, dpi: u32, density: Density) -> (i32, i32) {
+    (
+        pixels(6., dpi).min(width / 5),
+        pixels(88. * density.scale(), dpi),
+    )
+}
+
+fn tile_columns(width: i32, gap: i32, dpi: u32, density: Density) -> usize {
+    ((width - gap) / (pixels(82. * density.scale(), dpi) + gap)).max(1) as usize
+}
+
+/// 按实际网格逐列排放。优先保留完整行，列宽不足时再限制每列的窗口高度。
+pub fn auto_place_fences_sized(
+    item_counts: &[usize],
+    work_area: RectI,
+    dpi: u32,
+    density: Density,
+) -> Vec<FenceBounds> {
+    let area = work_area;
+    if item_counts.is_empty() || area.width <= 0 || area.height <= 0 {
+        return vec![];
+    }
+    let px = |v| pixels(v, dpi);
+    let gap = px(16.).min(area.width / 4).min(area.height / 4);
+    let available = area.height - 2 * gap;
+    let cap = (area.height as f64 * 0.62).round() as i32;
+    let cap = cap.max(px(180.)).min(available);
+    let max_cols = ((area.width - gap) / (px(144.) + gap)).max(1) as usize;
+    let mut width = px(352.).min(area.width - 2 * gap);
+    let mut limit = cap;
+    loop {
+        let (inset, tile_h) = tile_metrics(width, dpi, density);
+        let cols = tile_columns(width, inset, dpi, density);
+        let stride = tile_h + inset;
+        let mut cards = Vec::with_capacity(item_counts.len());
+        let (mut x, mut y) = (gap, gap);
+        for &count in item_counts {
+            let rows = count.div_ceil(cols).min((limit / stride + 1) as usize) as i32;
+            let height = (px(36.) + inset + rows * stride).max(px(180.)).min(limit);
+            if y + height > area.height - gap {
+                x += width + gap;
+                y = gap;
+            }
+            if x + width > area.width - gap {
+                break;
+            }
+            cards.push(FenceBounds {
+                x: area.x + x,
+                y: area.y + y,
+                width,
+                height,
+            });
+            y += height + gap;
+        }
+        if cards.len() == item_counts.len() {
+            return cards;
+        }
+        let next = (area.width - gap) / (width + gap) + 1;
+        if next as usize <= max_cols {
+            width = (area.width - gap) / next - gap;
+        } else {
+            let rows = item_counts.len().div_ceil(max_cols);
+            let compact = ((area.height - gap) as usize / rows) as i32 - gap;
+            if compact <= 0 || compact >= limit {
+                return auto_place_fences(item_counts.len(), area, dpi);
+            }
+            limit = compact;
+        }
+    }
+}
+
 /// 面积相同时优先枚举顺序。完全离屏时用两倍中心坐标避免舍入。
 pub fn clamp_to_nearest_monitor(
     bounds: FenceBounds,
@@ -318,11 +389,10 @@ pub fn compute_fence_layout(
         return layout;
     }
     let height = h - top;
-    let gap = px(6.).min(w / 5);
-    let tile_h = px(88. * density.scale());
+    let (gap, tile_h) = tile_metrics(w, dpi, density);
     let stride = tile_h + gap;
     let grid = |width: i32| {
-        let cols = ((width - gap) / (px(82. * density.scale()) + gap)).max(1) as usize;
+        let cols = tile_columns(width, gap, dpi, density);
         let rows = item_count.div_ceil(cols) as i32;
         (
             cols,
@@ -487,6 +557,41 @@ mod tests {
         width: 1280,
         height: 720,
     };
+    #[test]
+    fn sized_placement_fits_rows_and_caps_large_groups() {
+        let cards = auto_place_fences_sized(&[0, 1, 6, usize::MAX], AREA, 96, Density::Normal);
+        assert_eq!(cards.len(), 4);
+        assert_eq!(cards[0].height, 180);
+        assert_eq!(cards[1].height, 180);
+        assert!(cards[2].height > cards[1].height);
+        assert!(cards[3].height > cards[2].height);
+        assert_eq!(cards[3].height, 446);
+        let b = cards[2];
+        assert_eq!(
+            compute_fence_layout(b.width, b.height, 96, Density::Normal, 6, 0, false).max_scroll,
+            0
+        );
+    }
+
+    #[test]
+    fn sized_columns_stay_inside_and_disjoint() {
+        for dpi in [96, 144, 192] {
+            for n in [1, 5, 12, 35] {
+                let counts: Vec<_> = (0..n).map(|i| i * 3).collect();
+                let cards = auto_place_fences_sized(&counts, AREA, dpi, Density::Large);
+                assert_eq!(cards.len(), n);
+                for (i, &b) in cards.iter().enumerate() {
+                    assert_eq!(clamp_bounds(b, AREA, 1, 1), b);
+                    assert!(
+                        cards[..i]
+                            .iter()
+                            .all(|&other| !RectI::from(other).intersects(b.into()))
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn placement() {
         assert!(auto_place_fences(0, AREA, 96).is_empty());

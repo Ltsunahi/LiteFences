@@ -1,7 +1,7 @@
 use super::rules::{Item, SortMode, sort_items};
 use super::{
     config::*,
-    layout::{RectI, auto_place_fences},
+    layout::{Density, RectI, auto_place_fences, auto_place_fences_sized},
     rules::matches_rules,
 };
 use std::collections::{HashMap, HashSet};
@@ -67,24 +67,32 @@ pub fn fallback_index(c: &Config) -> Option<usize> {
         .or_else(|| c.groups.iter().position(|g| g.name == "其它"))
 }
 
-pub fn reset_layout(config: &mut Config, area: RectI, dpi: u32) {
-    if area.width <= 0 || area.height <= 0 {
-        return;
+pub fn reset_layout(config: &mut Config, area: RectI, dpi: u32, counts: &[usize]) {
+    let positions = auto_place_fences_sized(
+        counts,
+        area,
+        dpi,
+        Density::from_str_lossy(&config.settings.density),
+    );
+    let slots = config
+        .groups
+        .iter_mut()
+        .map(|g| &mut g.bounds)
+        .chain(config.portals.iter_mut().map(|p| &mut p.bounds));
+    for (slot, bounds) in slots.zip(positions) {
+        *slot = Some(bounds);
     }
-    for group in &mut config.groups {
-        group.bounds = None;
-    }
-    for portal in &mut config.portals {
-        portal.bounds = None;
-    }
-    prepare(config, area, dpi);
+}
+
+pub fn ensure_fallback(c: &mut Config) -> usize {
+    fallback_index(c).unwrap_or_else(|| {
+        c.groups.push(new_group("其它".into()));
+        c.groups.len() - 1
+    })
 }
 
 pub fn prepare(c: &mut Config, area: RectI, dpi: u32) -> usize {
-    let fallback = fallback_index(c).unwrap_or_else(|| {
-        c.groups.push(new_group("其它".into()));
-        c.groups.len() - 1
-    });
+    let fallback = ensure_fallback(c);
     let mut slots: Vec<_> = c
         .groups
         .iter_mut()

@@ -107,6 +107,7 @@ pub enum FenceEvent {
     RemoveItems(usize, Vec<PathBuf>),
     EnterDirectory(usize, PathBuf),
     GoUp(usize),
+    OpenPortalFolder(usize),
     GoRoot(usize),
     Refresh(usize),
     Delete(usize),
@@ -535,6 +536,9 @@ impl FenceWindow {
     }
     pub fn hwnd(&self) -> HWND {
         self.inner.hwnd
+    }
+    pub(crate) fn item_count(&self) -> usize {
+        self.inner.state.borrow().spec.items.len()
     }
     pub(crate) fn search_items(&self) -> (String, Vec<FenceItem>) {
         let s = self.inner.state.borrow();
@@ -1619,6 +1623,10 @@ impl Runtime {
                 }
             }
             if item.is_none() {
+                if portal {
+                    let open = to_wide(i18n::open_portal_folder());
+                    let _ = AppendMenuW(menu, MF_STRING, 7, windows::core::PCWSTR(open.as_ptr()));
+                }
                 if can_go_up {
                     let root = to_wide(t("回到入口根目录", "Back to Portal Root"));
                     let _ = AppendMenuW(menu, MF_STRING, 6, windows::core::PCWSTR(root.as_ptr()));
@@ -1761,6 +1769,7 @@ impl Runtime {
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),
+                7 if portal => (self.emit)(FenceEvent::OpenPortalFolder(id)),
                 6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),
                 23..=27 => (self.emit)(FenceEvent::SetOpacity(
                     id,

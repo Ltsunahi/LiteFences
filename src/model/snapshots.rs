@@ -87,7 +87,7 @@ mod tests {
     fn reset_and_restore_group_and_portal() {
         use crate::model::{
             groups,
-            layout::{RectI, auto_place_fences},
+            layout::{Density, RectI, auto_place_fences_sized},
         };
         let mut config = layout();
         config.groups[0].fallback = true;
@@ -101,8 +101,8 @@ mod tests {
             width: 1600,
             height: 900,
         };
-        groups::reset_layout(&mut config, area, 144);
-        let positions = auto_place_fences(2, area, 144);
+        groups::reset_layout(&mut config, area, 144, &[1, 30]);
+        let positions = auto_place_fences_sized(&[1, 30], area, 144, Density::Normal);
         assert_eq!(config.groups[0].bounds, Some(positions[0]));
         assert_eq!(config.portals[0].bounds, Some(positions[1]));
         assert_eq!(config.groups[0].paths, before.groups[0].paths);
