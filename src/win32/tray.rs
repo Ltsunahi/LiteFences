@@ -1,4 +1,5 @@
 use super::{theme, to_wide};
+use crate::model::i18n::t;
 use crate::model::{config::*, layout::Density};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
@@ -18,7 +19,7 @@ pub fn update(hwnd: HWND, hidden: bool) -> bool {
         ..Default::default()
     };
     let tip = to_wide(if hidden {
-        "LiteFences（已隐藏）"
+        t("LiteFences（已隐藏）", "LiteFences (hidden)")
     } else {
         "LiteFences"
     });
@@ -158,19 +159,26 @@ pub(crate) fn menu(
             m,
             TOGGLE,
             if hidden {
-                "显示全部分组"
+                t("显示全部分组", "Show all fences")
             } else {
-                "隐藏全部分组"
+                t("隐藏全部分组", "Hide all fences")
             },
             false,
         );
-        item(m, SEARCH, "快速搜索…\tCtrl+Alt+F", false);
-        item(m, HOVER, "悬停展开", s.hover_unroll);
-        item(m, NEW, "新建分组", false);
-        item(m, PORTAL, "添加文件夹入口…", false);
-        item(m, ARRANGE, "自动排列分组", false);
-        for (id, label, enabled) in [(UNDO, "撤销\tCtrl+Z", undo), (REDO, "重做\tCtrl+Y", redo)]
-        {
+        item(
+            m,
+            SEARCH,
+            t("快速搜索…\tCtrl+Alt+F", "Quick search…\tCtrl+Alt+F"),
+            false,
+        );
+        item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
+        item(m, NEW, t("新建分组", "New fence"), false);
+        item(m, PORTAL, t("添加文件夹入口…", "Add folder portal…"), false);
+        item(m, ARRANGE, t("自动排列分组", "Auto-arrange fences"), false);
+        for (id, label, enabled) in [
+            (UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo),
+            (REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo),
+        ] {
             AppendMenuW(
                 m,
                 if enabled { MF_STRING } else { MF_GRAYED },
@@ -178,36 +186,61 @@ pub(crate) fn menu(
                 to_wide(label).as_ptr(),
             );
         }
-        item(m, REFRESH, "刷新桌面", false);
+        item(m, REFRESH, t("刷新桌面", "Refresh desktop"), false);
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         submenu(
             m,
-            "背景材质",
+            t("背景材质", "Backdrop"),
             10,
             ["Acrylic", "Mica", "Mica Alt"],
             s.backdrop as usize,
         );
         submenu(
             m,
-            "主题模式",
+            t("主题模式", "Theme"),
             20,
-            ["跟随系统", "浅色", "深色"],
+            [
+                t("跟随系统", "System"),
+                t("浅色", "Light"),
+                t("深色", "Dark"),
+            ],
             s.theme_mode as usize,
         );
         submenu(
             m,
-            "图标大小",
+            t("图标大小", "Icon size"),
             30,
-            ["紧凑", "标准", "偏大"],
+            [
+                t("紧凑", "Compact"),
+                t("标准", "Normal"),
+                t("偏大", "Large"),
+            ],
             Density::from_str_lossy(&s.density) as usize,
         );
-        item(m, ICONS, "隐藏原生桌面图标", icons);
-        item(m, START, "开机启动", is_autostart_enabled());
+        submenu(
+            m,
+            t("语言", "Language"),
+            50,
+            [t("自动", "Auto"), "简体中文", "English"],
+            crate::model::i18n::language_index(&s.lang),
+        );
+        item(m, ICONS, t("隐藏原生桌面图标", "Hide desktop icons"), icons);
+        item(
+            m,
+            START,
+            t("开机启动", "Start with Windows"),
+            is_autostart_enabled(),
+        );
         AppendMenuW(m, MF_SEPARATOR, 0, null());
-        item(m, EXPORT, "导出配置…", false);
-        item(m, IMPORT, "导入配置…", false);
-        item(m, CONFIG, "打开配置文件夹", false);
-        item(m, QUIT, "退出", false);
+        item(m, EXPORT, t("导出配置…", "Export settings…"), false);
+        item(m, IMPORT, t("导入配置…", "Import settings…"), false);
+        item(
+            m,
+            CONFIG,
+            t("打开配置文件夹", "Open settings folder"),
+            false,
+        );
+        item(m, QUIT, t("退出", "Exit"), false);
         let mut p = POINT::default();
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd);

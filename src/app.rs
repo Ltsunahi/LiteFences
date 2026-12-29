@@ -1,4 +1,5 @@
 //! 控制器只在外层消息循环处理事件，避免菜单、OLE 等嵌套消息循环重入应用状态。
+use crate::model::i18n::{self, t};
 use crate::{
     model::{config::*, groups, icon_cache::IconCache, layout, undo::UndoStack},
     win32::{
@@ -428,7 +429,9 @@ impl App {
             is_default: groups::fallback_index(&self.config) == Some(id),
             id,
             title,
-            bounds: bounds.ok_or_else(|| io::Error::other("没有可用桌面工作区"))?,
+            bounds: bounds.ok_or_else(|| {
+                io::Error::other(t("没有可用桌面工作区", "No desktop work area available"))
+            })?,
             rolled_up,
             items,
             can_go_up,
@@ -491,6 +494,11 @@ impl App {
             }
         }
         Ok(())
+    }
+    fn apply_settings(&self) {
+        i18n::set_language(&self.config.settings.lang);
+        tray::update(self.hwnd, self.hidden);
+        self.theme();
     }
     fn theme(&self) {
         let s = &self.config.settings;
@@ -559,7 +567,7 @@ impl App {
         self.reset_dirs();
         self.rebuild()?;
         if imported {
-            self.theme();
+            self.apply_settings();
             self.bind_inputs();
         }
         Ok(())
@@ -587,7 +595,7 @@ impl App {
         self.search = None;
         self.undo.push((before, self.revision));
         self.revision += 1;
-        self.theme();
+        self.apply_settings();
         self.bind_inputs();
         Ok(())
     }
@@ -649,14 +657,17 @@ impl App {
                         return Ok(());
                     }
                     (
-                        "自动归组规则",
-                        "扩展名或关键词，用逗号分隔（如 .pdf, 会议）",
+                        t("自动归组规则", "Auto-grouping rules"),
+                        t(
+                            "扩展名或关键词，用逗号分隔（如 .pdf, 会议）",
+                            "Extensions or keywords, e.g. .pdf, meeting",
+                        ),
                         self.config.groups[id].rules.join(", "),
                     )
                 } else {
                     (
-                        "重命名分组",
-                        "输入新名称",
+                        t("重命名分组", "Rename fence"),
+                        t("输入新名称", "Enter a new name"),
                         if id < n {
                             self.config.groups[id].name.clone()
                         } else {
@@ -844,7 +855,7 @@ impl App {
             tray::PORTAL => {
                 if let Some(dir) = dialog::pick_folder(
                     windows::Win32::Foundation::HWND(self.hwnd),
-                    "添加文件夹入口",
+                    t("添加文件夹入口", "Add folder portal"),
                 ) {
                     self.undo.push((self.config.clone(), self.revision));
                     self.config.portals.push(PortalEntry {
@@ -861,7 +872,7 @@ impl App {
             }
             tray::NEW => {
                 self.undo.push((self.config.clone(), self.revision));
-                let name = format!("新分组 {}", self.config.groups.len());
+                let name = format!("{} {}", t("新分组", "New fence"), self.config.groups.len());
                 self.config.groups.push(groups::new_group(name));
                 self.rebuild()?;
             }
@@ -875,13 +886,21 @@ impl App {
             tray::IMPORT | tray::EXPORT => {
                 let owner = windows::Win32::Foundation::HWND(self.hwnd);
                 let result = if cmd == tray::IMPORT {
-                    dialog::pick_open_json(owner, "导入配置").map(|p| self.import(&p))
+                    dialog::pick_open_json(owner, t("导入配置", "Import settings"))
+                        .map(|p| self.import(&p))
                 } else {
-                    dialog::pick_save_json(owner, "导出配置", "LiteFences.json")
-                        .map(|p| export_to_path(&p, &self.config))
+                    dialog::pick_save_json(
+                        owner,
+                        t("导出配置", "Export settings"),
+                        "LiteFences.json",
+                    )
+                    .map(|p| export_to_path(&p, &self.config))
                 };
                 if let Some(Err(e)) = result {
-                    let message = to_wide(format!("配置操作失败：{e}"));
+                    let message = to_wide(format!(
+                        "{}{e}",
+                        t("配置操作失败：", "Settings operation failed: ")
+                    ));
                     // SAFETY: 同步消息框返回前，窗口和字符串均有效。
                     unsafe {
                         MessageBoxW(
@@ -900,12 +919,18 @@ impl App {
             tray::QUIT => return Ok(false),
             10..=12 => s.backdrop = tray::MATERIALS[cmd - 10],
             20..=22 => s.theme_mode = tray::THEMES[cmd - 20],
+            50..=52 => s.lang = i18n::LANGUAGES[cmd - 50].into(),
             30..=32 => s.density = tray::SIZES[cmd - 30].into(),
             _ => {}
         }
-        if matches!(cmd,tray::HOVER|10..=12|20..=22|30..=32) {
-            self.theme();
+        if matches!(cmd,tray::HOVER|10..=12|20..=22|30..=32|50..=52) {
+            self.apply_settings();
             self.save();
+            if (50..=52).contains(&cmd)
+                && let Some(search) = self.search.as_mut()
+            {
+                search.refresh(&self.config, &self.windows.borrow())?;
+            }
         }
         Ok(true)
     }
@@ -977,6 +1002,7 @@ fn file_name(p: &Path) -> String {
 pub fn run() -> io::Result<()> {
     let path = config_dir().join("config.json");
     let config = load_from_path(&path)?;
+    i18n::set_language(&config.settings.lang);
     let controller = Controller::create()?;
     let hwnd = controller.0;
     let _watcher = watcher::DesktopWatcher::start(hwnd)

@@ -1,4 +1,5 @@
 use super::{to_wide, with_com};
+use crate::model::i18n::t;
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -183,14 +184,22 @@ pub fn prompt_text(
         ),
         (
             "BUTTON",
-            "确定",
+            t("确定", "OK"),
             IDOK,
             WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             210,
             102,
             96,
         ),
-        ("BUTTON", "取消", IDCANCEL, WS_TABSTOP, 314, 102, 96),
+        (
+            "BUTTON",
+            t("取消", "Cancel"),
+            IDCANCEL,
+            WS_TABSTOP,
+            314,
+            102,
+            96,
+        ),
     ] {
         // SAFETY: 子窗口归父窗口所有，文本在创建时复制。
         unsafe {

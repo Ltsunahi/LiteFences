@@ -5,6 +5,7 @@ use super::{
     theme::{self, FluentPalette},
     to_wide,
 };
+use crate::model::i18n::t;
 use crate::model::{
     config::Config,
     groups,
@@ -144,7 +145,7 @@ impl QuickSearch {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                 class.as_ptr(),
-                to_wide("快速搜索").as_ptr(),
+                to_wide(t("快速搜索", "Quick search")).as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
                 area.x + (area.width - width) / 2,
                 area.y + (area.height / 3 - height / 2).max(0),
@@ -208,12 +209,6 @@ impl QuickSearch {
                 to_wide("Segoe UI Variable Text").as_ptr(),
             );
             SendMessageW(edit, WM_SETFONT, window.font as usize, 1);
-            SendMessageW(
-                edit,
-                windows::Win32::UI::Controls::EM_SETCUEBANNER,
-                1,
-                to_wide("搜索名称、拼音或扩展名").as_ptr() as isize,
-            );
         }
         // 合成层置于 EDIT 下方，保留原生输入法及选区绘制。
         let surface = FenceSurface::create(
@@ -247,6 +242,23 @@ impl QuickSearch {
         Ok(search)
     }
     pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
+        // SAFETY: 同步调用期间窗口和临时字符串均有效。
+        unsafe {
+            SetWindowTextW(
+                self.window.hwnd,
+                to_wide(t("快速搜索", "Quick search")).as_ptr(),
+            );
+            SendMessageW(
+                self.edit,
+                windows::Win32::UI::Controls::EM_SETCUEBANNER,
+                1,
+                to_wide(t(
+                    "搜索名称、拼音或扩展名",
+                    "Search by name, pinyin, or extension",
+                ))
+                .as_ptr() as isize,
+            );
+        }
         let previous = self
             .matches
             .get(self.selected)

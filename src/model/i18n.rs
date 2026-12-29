@@ -1,0 +1,60 @@
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub const LANGUAGES: [&str; 3] = ["auto", "zh", "en"];
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
+
+pub fn language_index(lang: &str) -> usize {
+    LANGUAGES
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case(lang))
+        .unwrap_or(0)
+}
+
+pub fn set_language(lang: &str) {
+    LANGUAGE.store(language_index(lang) as u8, Ordering::Relaxed);
+}
+
+pub fn resolve_is_english(lang: &str, system_is_chinese: bool) -> bool {
+    resolve(language_index(lang) as u8, || system_is_chinese)
+}
+
+fn resolve(language: u8, system_is_chinese: impl FnOnce() -> bool) -> bool {
+    match language {
+        1 => false,
+        2 => true,
+        _ => !system_is_chinese(),
+    }
+}
+
+pub fn is_english() -> bool {
+    resolve(LANGUAGE.load(Ordering::Relaxed), || {
+        #[cfg(windows)]
+        {
+            // SAFETY: 无参数，只读取用户界面语言的主语言 ID。
+            let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+            id & 0x3ff == 0x04
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    })
+}
+
+pub fn t<'a>(zh: &'a str, en: &'a str) -> &'a str {
+    if is_english() { en } else { zh }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn language_resolution() {
+        for chinese in [true, false] {
+            assert_eq!(resolve_is_english("auto", chinese), !chinese);
+            assert_eq!(resolve_is_english("unknown", chinese), !chinese);
+            assert!(resolve_is_english("en", chinese));
+            assert!(!resolve_is_english("zh", chinese));
+        }
+    }
+}

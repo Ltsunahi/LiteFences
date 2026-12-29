@@ -201,7 +201,7 @@ fn supported(mut config: Config) -> io::Result<Config> {
     if config.version > CONFIG_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "配置来自更高版本",
+            super::i18n::t("配置来自更高版本", "Settings were saved by a newer version"),
         ));
     }
     config.version = CONFIG_VERSION;
@@ -213,7 +213,7 @@ pub fn parse_import_bytes(bytes: &[u8]) -> io::Result<Config> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "配置必须是 JSON 对象",
+            super::i18n::t("配置必须是 JSON 对象", "Settings must be a JSON object"),
         ));
     }
     supported(

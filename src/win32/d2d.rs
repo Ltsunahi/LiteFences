@@ -2,6 +2,7 @@ use super::{
     shell::IconPixels,
     theme::{ColorRgba, FluentPalette},
 };
+use crate::model::i18n::t;
 use crate::model::layout::{FenceLayout, RectI};
 use std::{
     collections::HashMap,
@@ -86,6 +87,7 @@ pub struct FenceRenderState<'a> {
     pub accent_override: Option<ColorRgba>,
     pub items: &'a [FenceRenderItem<'a>],
     pub hovered_tile: Option<usize>,
+    pub marquee: Option<RectI>,
     pub selected_tiles: &'a [usize],
     pub rolled_up: bool,
     pub insertion: Option<usize>,
@@ -368,7 +370,7 @@ impl FenceSurface {
             );
             if rows.is_empty() {
                 text(
-                    "没有匹配项",
+                    t("没有匹配项", "No matches"),
                     &label,
                     rect(24. * d, 62. * d, w, h),
                     p.text_secondary,
@@ -614,6 +616,26 @@ impl FenceSurface {
                         &label,
                         rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale),
                         p.text_primary.with_alpha(p.text_primary.a * opacity),
+                    );
+                }
+                if let Some(r) = state.marquee
+                    && r.width > 0
+                    && r.height > 0
+                {
+                    dc.FillRectangle(&bounds(r), ink(p.accent.with_alpha(0.18)));
+                    // 描边居中，向内偏移半个线宽以对齐像素边界。
+                    let stroke = d.min(r.width.min(r.height) as f32);
+                    let half = stroke * 0.5;
+                    dc.DrawRectangle(
+                        &rect(
+                            r.x as f32 + half,
+                            r.y as f32 + half,
+                            r.right() as f32 - half,
+                            r.bottom() as f32 - half,
+                        ),
+                        ink(p.accent.with_alpha(0.85)),
+                        stroke,
+                        None,
                     );
                 }
                 dc.PopAxisAlignedClip();

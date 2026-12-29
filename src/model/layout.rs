@@ -314,6 +314,50 @@ pub fn compute_fence_layout(
     layout
 }
 
+/// 框选绘制和命中共用同一个内容区，排除标题和滚动条。
+pub fn marquee_rect(layout: &FenceLayout, (ax, ay): (i32, i32), (bx, by): (i32, i32)) -> RectI {
+    let v = layout.viewport;
+    let x = ax.min(bx).max(v.x);
+    let y = ay.min(by).max(v.y);
+    RectI {
+        x,
+        y,
+        width: ax.max(bx).min(v.right()).saturating_sub(x).max(0),
+        height: ay.max(by).min(v.bottom()).saturating_sub(y).max(0),
+    }
+}
+
+pub fn tiles_in_marquee(layout: &FenceLayout, start: (i32, i32), end: (i32, i32)) -> Vec<usize> {
+    let rect = marquee_rect(layout, start, end);
+    layout
+        .tiles
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| t.intersects(rect).then_some(i))
+        .collect()
+}
+
+pub fn move_selection(
+    layout: &FenceLayout,
+    current: Option<usize>,
+    dx: i32,
+    dy: i32,
+) -> Option<usize> {
+    let tiles = &layout.tiles;
+    let first = tiles.first()?;
+    let Some(index) = current else { return Some(0) };
+    let last = tiles.len() - 1;
+    let index = index.min(last);
+    let cols = tiles.iter().take_while(|r| r.y == first.y).count();
+    let row = (index / cols)
+        .saturating_add_signed(dy as isize)
+        .min(last / cols);
+    let col = (index % cols)
+        .saturating_add_signed(dx as isize)
+        .min(cols - 1);
+    Some((row * cols + col).min(last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,5 +547,40 @@ mod tests {
         assert_eq!(l.hit_test(last.x, last.y), HitTarget::Tile(99));
         assert_eq!(l.hit_test(319, 200), HitTarget::Scrollbar);
         assert_eq!(l.hit_test(20, 25), HitTarget::Header);
+    }
+
+    #[test]
+    fn marquee_intersection() {
+        let l = compute_fence_layout(300, 180, 96, Density::Normal, 8, 50, false);
+        let a = l.tiles[0];
+        assert_eq!(
+            tiles_in_marquee(&l, (a.right(), l.viewport.y + 1), (0, 0)),
+            vec![0]
+        );
+        assert!(tiles_in_marquee(&l, (0, 0), (300, l.viewport.y)).is_empty());
+        assert!(tiles_in_marquee(&l, (a.right(), 40), (a.right() + 2, 70)).is_empty());
+        assert!(tiles_in_marquee(&l, (12, 50), (12, 80)).is_empty());
+        assert_eq!(
+            tiles_in_marquee(&l, (-10, -10), (500, 500)),
+            vec![0, 1, 2, 3, 4, 5]
+        );
+    }
+    #[test]
+    fn grid_navigation() {
+        let l = compute_fence_layout(300, 180, 96, Density::Normal, 8, 0, false);
+        assert_eq!(move_selection(&l, None, 0, 1), Some(0));
+        for (from, dx, dy, to) in [
+            (0, -1, 0, 0),
+            (2, 1, 0, 2),
+            (1, 0, -1, 1),
+            (1, 1, 0, 2),
+            (4, -1, 0, 3),
+            (5, 0, 1, 7),
+            (7, 0, -1, 4),
+            (6, 0, 1, 6),
+        ] {
+            assert_eq!(move_selection(&l, Some(from), dx, dy), Some(to));
+        }
+        assert_eq!(move_selection(&FenceLayout::default(), None, 1, 0), None);
     }
 }
