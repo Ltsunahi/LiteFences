@@ -8,7 +8,9 @@ use crate::{
         config::*,
         groups,
         icon_cache::IconCache,
+        layout::RectI,
         snapshots::{SnapshotStore, apply_snapshot},
+        topology::{TopologyStore, topology_key},
         undo::UndoStack,
     },
     win32::{
@@ -211,6 +213,9 @@ struct App {
     retry_pending: bool,
     hwnd: HWND,
     config: Config,
+    monitors: Vec<(RectI, u32)>,
+    topology_key: String,
+    topologies: TopologyStore,
     path: PathBuf,
     flag: PathBuf,
     hidden: bool,
@@ -327,6 +332,25 @@ impl App {
         }
     }
 
+    fn save_topology(&mut self) {
+        if self.topology_key.is_empty() {
+            return;
+        }
+        self.topologies
+            .record(self.topology_key.clone(), unix_now(), &self.config);
+        if let Err(e) = self
+            .topologies
+            .save_to_path(&self.path.with_file_name("topologies.json"))
+        {
+            log(&format!("保存显示器布局失败 {e}"));
+        }
+    }
+
+    fn save_layout(&mut self) {
+        self.save();
+        self.save_topology();
+    }
+
     fn save(&self) {
         if let Err(e) = save_to_path(&self.path, &self.config) {
             log(&format!("保存配置失败 {e}"));
@@ -408,7 +432,7 @@ impl App {
         let fallback = groups::prepare(&mut self.config, area, dpi);
         // 仅在创建窗口前校正位置，避免桌面文件变动打断拖放。
         if self.windows.borrow().is_empty() {
-            let monitors = host::enumerate_monitor_work_areas();
+            let monitors = &self.monitors;
             let areas: Vec<_> = monitors.iter().map(|&(area, _)| area).collect();
             let c = &mut self.config;
             for b in c
@@ -417,7 +441,7 @@ impl App {
                 .filter_map(|g| g.bounds.as_mut())
                 .chain(c.portals.iter_mut().filter_map(|p| p.bounds.as_mut()))
             {
-                *b = FenceWindow::fit_bounds(*b, &areas, &monitors);
+                *b = FenceWindow::fit_bounds(*b, &areas, monitors);
             }
         }
         let items = Self::items(&mut self.config, &mut self.desktop, fallback);
@@ -592,18 +616,14 @@ impl App {
         Ok(())
     }
     fn rebuild(&mut self) -> io::Result<()> {
-        self.recreate()?;
-        self.save();
-        Ok(())
-    }
-    fn recreate(&mut self) -> io::Result<()> {
         self.generation += 1;
         let old = self.windows.take();
         // SAFETY: 记录当前线程的焦点，重建后让连续撤销和重做仍能收到按键。
         let focus = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
         let focused = old.iter().position(|w| w.hwnd().0 == focus);
-        drop(old);
+        // 新窗口就绪后再释放旧窗口，避免切换显示器时桌面短暂留白。
         self.refresh()?;
+        drop(old);
         if let Some(index) = focused
             && !self.hidden
         {
@@ -615,6 +635,7 @@ impl App {
                 }
             }
         }
+        self.save_layout();
         Ok(())
     }
     fn apply_settings(&self) {
@@ -760,6 +781,7 @@ impl App {
             self.dirs = dirs;
             return Err(e);
         }
+        self.save_topology();
         self.sync_watcher(true);
         drop(old);
         self.search = None;
@@ -777,7 +799,7 @@ impl App {
         if before != self.config {
             self.undo.push((before, self.revision));
             self.refresh()?;
-            self.save();
+            self.save_layout();
         }
         Ok(())
     }
@@ -1058,7 +1080,7 @@ impl App {
                 }
                 if before != self.config {
                     self.undo.push((before, self.revision));
-                    self.save();
+                    self.save_layout();
                 }
             }
             RemoveItems(id, paths) if id < n => {
@@ -1133,10 +1155,7 @@ impl App {
         if open(&p) {
             let usage = self.config.usage.entry(path_key(&p)).or_default();
             usage.count = usage.count.saturating_add(1);
-            usage.last_used = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
+            usage.last_used = unix_now();
             self.save();
         }
     }
@@ -1327,7 +1346,7 @@ impl App {
                 }
                 if before != self.config {
                     self.undo.push((before, self.revision));
-                    self.save();
+                    self.save_layout();
                 }
             }
             tray::DOUBLE_CLICK_HIDE => {
@@ -1512,10 +1531,20 @@ impl App {
             }
             Action::Result(path, false) => self.launch(path, shell::open_item),
             Action::DisplayChanged => {
-                let before = self.config.clone();
-                self.recreate()?;
-                if before != self.config {
-                    save_to_path(&self.path, &self.config)?;
+                let monitors = host::enumerate_monitor_work_areas();
+                let new_key = topology_key(&monitors);
+                if new_key != self.topology_key && !new_key.is_empty() {
+                    let now = unix_now();
+                    if !self.topology_key.is_empty() {
+                        self.topologies
+                            .record(self.topology_key.clone(), now, &self.config);
+                    }
+                    self.monitors = monitors;
+                    self.topology_key = new_key;
+                    self.topologies
+                        .apply(&self.topology_key, now, &mut self.config);
+                    // 重建时用同一批工作区校正所有窗口，包括新加入的分组和入口。
+                    self.rebuild()?;
                 }
             }
             Action::Resume | Action::DevicesChanged => {
@@ -1562,6 +1591,13 @@ fn file_name(p: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 fn save_snapshot(path: &Path, label: &str, config: &Config) -> io::Result<()> {
     let mut store = SnapshotStore::load_from_path(path)?;
 
@@ -1572,10 +1608,7 @@ fn save_snapshot(path: &Path, label: &str, config: &Config) -> io::Result<()> {
         "{label}  {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
     );
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = unix_now();
     store.capture(name, now, config);
     store.save_to_path(path)
 }
@@ -1619,7 +1652,11 @@ pub fn run(reset: bool) -> io::Result<()> {
     }
     let controller = Controller::create()?;
     let hwnd = controller.0;
+    let monitors = host::enumerate_monitor_work_areas();
     let mut app = App {
+        topology_key: topology_key(&monitors),
+        monitors,
+        topologies: TopologyStore::load_from_path(&path.with_file_name("topologies.json")),
         search: None,
         cache: Rc::new(RefCell::new(IconCache::load(
             &config_dir().join("icons.bin"),
@@ -1650,10 +1687,15 @@ pub fn run(reset: bool) -> io::Result<()> {
         undo: UndoStack::new(20),
     };
     let initial = app.config.clone();
+    if !reset {
+        app.topologies
+            .apply(&app.topology_key, unix_now(), &mut app.config);
+    }
     app.refresh()?;
     if app.config != initial {
         app.save();
     }
+    app.save_topology();
     drop(initial);
     app.theme();
     if !tray::update(hwnd, false) {

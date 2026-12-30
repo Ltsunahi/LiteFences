@@ -7,6 +7,7 @@ use crate::{
         icon_cache::IconCache,
         layout,
         snapshots::SnapshotStore,
+        topology::{TopologyStore, topology_key},
     },
     win32::{d2d::D2dShared, desktop_host as host},
 };
@@ -33,7 +34,8 @@ pub fn run_self_test(reset: bool) -> i32 {
     let dir = env::temp_dir().join(format!("litefences-self-test-{}", std::process::id()));
     let mut c = Config::default();
     c.groups.push(groups::new_group("其它".into()));
-    let (config, snapshots, icons) = if fs::create_dir(&dir).is_ok() {
+    let areas = host::enumerate_monitor_work_areas();
+    let (config, snapshots, icons, topology) = if fs::create_dir(&dir).is_ok() {
         let path = dir.join("config.json");
         let config = save_to_path(&path, &c).is_ok() && load_from_path(&path).is_ok_and(|v| v == c);
 
@@ -45,6 +47,18 @@ pub fn run_self_test(reset: bool) -> i32 {
             && store.save_to_path(&path).is_ok()
             && SnapshotStore::load_from_path(&path).is_ok_and(|v| v == store);
 
+        let path = dir.join("topologies.json");
+        let key = topology_key(&areas);
+        let mut store = TopologyStore::default();
+        let (area, dpi) = host::primary_work_area();
+        groups::prepare(&mut c, area, dpi);
+        store.record(key.clone(), 1, &c);
+        let mut restored = c.clone();
+        restored.groups[0].bounds = None;
+        let topology = store.save_to_path(&path).is_ok()
+            && TopologyStore::load_from_path(&path).apply(&key, 2, &mut restored)
+            && restored == c;
+
         let path = dir.join("icons.bin");
         let mut cache = IconCache::default();
         let pixels = vec![42; 48 * 48 * 4];
@@ -52,9 +66,9 @@ pub fn run_self_test(reset: bool) -> i32 {
         let icons = cache.save(&path).is_ok()
             && IconCache::load(&path).get("桌面", 1, 2) == Some(pixels.as_slice());
         let _ = fs::remove_dir_all(&dir);
-        (config, snapshots, icons)
+        (config, snapshots, icons, topology)
     } else {
-        (false, false, false)
+        (false, false, false, false)
     };
     let language = i18n::resolve_is_english("en", true)
         && !i18n::resolve_is_english("zh", false)
@@ -63,7 +77,6 @@ pub fn run_self_test(reset: bool) -> i32 {
     let version = crate::model::version::is_newer_version("0.3.9", "v0.4.0")
         && !crate::model::version::is_newer_version("0.4.0", "v0.4.0");
     let d2d = D2dShared::new().is_ok();
-    let areas = host::enumerate_monitor_work_areas();
     let monitors = !areas.is_empty()
         && areas
             .iter()
@@ -73,13 +86,13 @@ pub fn run_self_test(reset: bool) -> i32 {
             .iter()
             .all(|&(a, d)| layout::auto_place_fences(3, a, d).len() == 3);
     let failures = [
-        config, snapshots, icons, language, version, d2d, monitors, layout,
+        config, snapshots, icons, topology, language, version, d2d, monitors, layout,
     ]
     .into_iter()
     .filter(|v| !*v)
     .count() as i32;
     let summary = format!(
-        "config={config} reset_layout_requested={reset} d2d={d2d} monitors={monitors} layout={layout} snapshots={snapshots} icons={icons} i18n={language} version={version} failures={failures}"
+        "config={config} reset_layout_requested={reset} d2d={d2d} monitors={monitors} layout={layout} topology={topology} snapshots={snapshots} icons={icons} i18n={language} version={version} failures={failures}"
     );
     log(&summary);
     println!("{summary}");

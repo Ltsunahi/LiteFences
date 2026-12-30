@@ -6,5 +6,6 @@ pub mod icon_cache;
 pub mod layout;
 pub mod rules;
 pub mod snapshots;
+pub mod topology;
 pub mod undo;
 pub mod version;
