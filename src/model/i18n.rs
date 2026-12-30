@@ -8,7 +8,7 @@ pub fn double_click_hide() -> &'static str {
 }
 
 pub fn auto_hide_titles() -> &'static str {
-    t("空闲时隐藏标题栏", "Hide Titles When Idle")
+    t("空闲时隐藏标题栏", "Auto-Hide Titles")
 }
 
 pub fn snap_to_edges() -> &'static str {

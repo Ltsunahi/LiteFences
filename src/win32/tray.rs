@@ -136,16 +136,32 @@ pub const OPACITIES: [f32; 4] = [0.55, 0.75, 0.85, 0.95];
 pub const SIZES: [&str; 3] = ["compact", "normal", "large"];
 
 fn item(menu: HMENU, id: usize, label: &str, checked: bool) {
+    append(
+        menu,
+        id,
+        label,
+        if checked { MF_CHECKED } else { MF_STRING },
+    );
+}
+
+fn action(menu: HMENU, id: usize, label: &str, enabled: bool) {
+    append(menu, id, label, if enabled { MF_STRING } else { MF_GRAYED });
+}
+
+fn append(menu: HMENU, id: usize, label: &str, flags: MENU_ITEM_FLAGS) {
     // SAFETY: 菜单复制字符串，临时缓冲区活到调用结束。
     unsafe {
-        AppendMenuW(
-            menu,
-            if checked { MF_CHECKED } else { MF_STRING },
-            id,
-            to_wide(label).as_ptr(),
-        );
+        AppendMenuW(menu, flags, id, to_wide(label).as_ptr());
     }
 }
+
+fn separator(menu: HMENU) {
+    // SAFETY: 分隔线不需要命令编号和文本。
+    unsafe {
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    }
+}
+
 fn submenu<const N: usize>(
     parent: HMENU,
     label: &str,
@@ -193,162 +209,70 @@ pub(crate) fn menu(
         .any(|(i, g)| Some(i) != fallback && !g.rules.is_empty());
     let s = &config.settings;
     theme::enable_native_dark_menus(theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark);
-    // SAFETY: 在控制器线程创建菜单，返回命令后释放整棵菜单。
-    unsafe {
-        let m = CreatePopupMenu();
-        if m.is_null() {
-            return 0;
-        }
-        let hint = |label: &str, active: bool, modifiers, key| {
-            if active {
-                format!(
-                    "{}\t{}",
-                    label,
-                    crate::model::version::format_hotkey(modifiers, key)
-                )
-            } else {
-                label.to_owned()
-            }
-        };
-        let toggle = if hidden {
-            t("显示分区", "Show Fences")
+    // SAFETY: 在控制器线程创建根菜单，命令返回后统一释放。
+    let m = unsafe { CreatePopupMenu() };
+    if m.is_null() {
+        return 0;
+    }
+    let hint = |label: &str, active: bool, modifiers, key| {
+        if active {
+            format!(
+                "{}\t{}",
+                label,
+                crate::model::version::format_hotkey(modifiers, key)
+            )
         } else {
-            t("隐藏分区", "Hide Fences")
-        };
-        item(
-            m,
-            TOGGLE,
-            &hint(toggle, active.hide, s.hotkey_modifiers, s.hotkey_key),
-            false,
-        );
-        item(
-            m,
-            SEARCH,
-            &hint(
-                t("快速搜索", "Quick Search"),
-                active.search,
-                s.search_hotkey_modifiers,
-                s.search_hotkey_key,
-            ),
-            false,
-        );
-        item(
-            m,
-            HOTKEY,
-            t("修改隐藏快捷键…", "Change Quick-Hide Hotkey..."),
-            false,
-        );
-        item(
-            m,
-            SEARCH_HOTKEY,
-            t("修改搜索快捷键…", "Change Search Hotkey..."),
-            false,
-        );
-        item(
-            m,
-            IGNORE_FULLSCREEN,
-            t("全屏应用防误触", "Ignore Fullscreen Apps"),
-            s.ignore_fullscreen,
-        );
-        item(
-            m,
-            DOUBLE_CLICK_HIDE,
-            i18n::double_click_hide(),
-            s.double_click_hide,
-        );
-        item(m, SNAP_TO_EDGES, i18n::snap_to_edges(), s.snap_to_edges);
-        item(m, LOCK_LAYOUT, t("锁定分区布局", "Lock Layout"), s.locked);
-        item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
-        item(
-            m,
-            AUTO_HIDE_TITLES,
-            i18n::auto_hide_titles(),
-            s.auto_hide_titles,
-        );
-        item(m, NEW, t("新建分组", "New fence"), false);
-        item(m, PORTAL, t("添加文件夹入口…", "Add folder portal…"), false);
-        item(m, FOLD_ALL, t("全部折叠", "Fold All Fences"), false);
-        item(m, EXPAND_ALL, t("全部展开", "Expand All Fences"), false);
-        item(m, ARRANGE, t("自动排列分组", "Auto-arrange fences"), false);
-        if let Some(sub) = popup(m, t("布局快照", "Layout Snapshots"), true) {
-            item(
-                sub,
-                SAVE_LAYOUT,
-                t("保存当前布局…", "Save Current Layout..."),
-                false,
-            );
-            if !snapshots.is_empty() {
-                AppendMenuW(sub, MF_SEPARATOR, 0, null());
-                for (i, snapshot) in snapshots.iter().enumerate() {
-                    item(
-                        sub,
-                        SNAPSHOT_BASE + i,
-                        &snapshot.name.replace('&', "&&"),
-                        false,
-                    );
-                }
-                AppendMenuW(sub, MF_SEPARATOR, 0, null());
-                item(sub, CLEAR_SNAPSHOTS, i18n::clear_snapshots(), false);
-            }
+            label.to_owned()
         }
-        if let Some(sub) = popup(
-            m,
-            t("已隐藏的桌面图标", "Hidden Desktop Icons"),
-            !config.hidden.is_empty(),
-        ) {
-            for (i, path) in config.hidden.iter().take(HIDDEN_LIMIT).enumerate() {
-                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                item(sub, HIDDEN_BASE + i, &name.replace('&', "&&"), false);
-            }
-            if !config.hidden.is_empty() {
-                AppendMenuW(sub, MF_SEPARATOR, 0, null());
-                item(sub, RESTORE_ALL, t("全部还原", "Restore All"), false);
-            }
-        }
-        for (id, label, enabled) in [
-            (APPLY_GROUP_RULES, i18n::apply_group_rules(), has_rules),
-            (
-                RESET_FENCE_OVERRIDES,
-                i18n::reset_fence_overrides(),
-                crate::model::groups::has_appearance_overrides(config),
-            ),
-            (UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo),
-            (REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo),
-            (
-                CLEAR_HISTORY,
-                i18n::clear_history(),
-                !config.usage.is_empty(),
-            ),
-        ] {
-            AppendMenuW(
-                m,
-                if enabled { MF_STRING } else { MF_GRAYED },
-                id,
-                to_wide(label).as_ptr(),
-            );
-        }
-        item(m, REBUILD_ICON_CACHE, i18n::rebuild_icon_cache(), false);
-        item(m, REFRESH, t("刷新桌面", "Refresh desktop"), false);
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
+    };
+    let toggle = if hidden {
+        t("显示分区", "Show Fences")
+    } else {
+        t("隐藏分区", "Hide Fences")
+    };
+    item(
+        m,
+        TOGGLE,
+        &hint(toggle, active.hide, s.hotkey_modifiers, s.hotkey_key),
+        false,
+    );
+    item(
+        m,
+        SEARCH,
+        &hint(
+            t("快速搜索", "Quick Search"),
+            active.search,
+            s.search_hotkey_modifiers,
+            s.search_hotkey_key,
+        ),
+        false,
+    );
+
+    separator(m);
+    item(m, NEW, t("新建分组", "New Group"), false);
+    item(
+        m,
+        PORTAL,
+        t("添加文件夹入口…", "Add Folder Portal..."),
+        false,
+    );
+    item(m, FOLD_ALL, t("全部折叠", "Fold All"), false);
+    item(m, EXPAND_ALL, t("全部展开", "Expand All"), false);
+    item(m, REFRESH, t("刷新桌面", "Refresh Desktop"), false);
+    action(m, UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo);
+    action(m, REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo);
+    separator(m);
+
+    if let Some(appearance) = popup(m, t("外观", "Appearance"), true) {
         submenu(
-            m,
-            t("背景材质", "Backdrop"),
+            appearance,
+            t("背景材质", "Material"),
             10,
             i18n::material_labels(),
             s.backdrop as usize,
         );
         submenu(
-            m,
-            t("透明度", "Opacity"),
-            60,
-            crate::model::i18n::opacity_labels(),
-            OPACITIES
-                .iter()
-                .position(|&v| v == s.fence_opacity)
-                .unwrap_or(usize::MAX),
-        );
-        submenu(
-            m,
+            appearance,
             t("主题模式", "Theme"),
             20,
             [
@@ -359,8 +283,18 @@ pub(crate) fn menu(
             s.theme_mode as usize,
         );
         submenu(
-            m,
-            t("图标大小", "Icon size"),
+            appearance,
+            t("透明度", "Opacity"),
+            60,
+            crate::model::i18n::opacity_labels(),
+            OPACITIES
+                .iter()
+                .position(|&v| v == s.fence_opacity)
+                .unwrap_or(usize::MAX),
+        );
+        submenu(
+            appearance,
+            t("图标大小", "Icon Size"),
             30,
             [
                 t("紧凑", "Compact"),
@@ -369,43 +303,174 @@ pub(crate) fn menu(
             ],
             Density::from_str_lossy(&s.density) as usize,
         );
-        submenu(
-            m,
-            t("语言", "Language"),
-            50,
-            [t("自动", "Auto"), "简体中文", "English"],
-            crate::model::i18n::language_index(&s.lang),
-        );
-        item(m, ICONS, t("隐藏原生桌面图标", "Hide desktop icons"), icons);
+
         item(
-            m,
+            appearance,
+            AUTO_HIDE_TITLES,
+            i18n::auto_hide_titles(),
+            s.auto_hide_titles,
+        );
+        action(
+            appearance,
+            RESET_FENCE_OVERRIDES,
+            i18n::reset_fence_overrides(),
+            crate::model::groups::has_appearance_overrides(config),
+        );
+    }
+    if let Some(behavior) = popup(m, t("行为", "Behavior"), true) {
+        item(
+            behavior,
+            HOVER,
+            t("悬停展开", "Hover to Unroll"),
+            s.hover_unroll,
+        );
+        item(
+            behavior,
+            DOUBLE_CLICK_HIDE,
+            i18n::double_click_hide(),
+            s.double_click_hide,
+        );
+        item(
+            behavior,
+            SNAP_TO_EDGES,
+            i18n::snap_to_edges(),
+            s.snap_to_edges,
+        );
+        item(
+            behavior,
+            LOCK_LAYOUT,
+            t("锁定分区布局", "Lock Layout"),
+            s.locked,
+        );
+        item(
+            behavior,
+            IGNORE_FULLSCREEN,
+            t("全屏应用防误触", "Ignore Fullscreen Apps"),
+            s.ignore_fullscreen,
+        );
+        item(
+            behavior,
+            ICONS,
+            t("隐藏原生桌面图标", "Hide Native Desktop Icons"),
+            icons,
+        );
+        item(
+            behavior,
             START,
             t("开机启动", "Start with Windows"),
             is_autostart_enabled(),
         );
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
-        item(m, EXPORT, t("导出配置…", "Export settings…"), false);
-        item(m, IMPORT, t("导入配置…", "Import settings…"), false);
+    }
+    if let Some(layout) = popup(m, t("布局与数据", "Layout && Data"), true) {
         item(
-            m,
+            layout,
+            ARRANGE,
+            t("自动排列分组", "Auto-Arrange Fences"),
+            false,
+        );
+        action(
+            layout,
+            APPLY_GROUP_RULES,
+            i18n::apply_group_rules(),
+            has_rules,
+        );
+        if let Some(sub) = popup(layout, t("布局快照", "Layout Snapshots"), true) {
+            item(
+                sub,
+                SAVE_LAYOUT,
+                t("保存当前布局…", "Save Current Layout..."),
+                false,
+            );
+            if !snapshots.is_empty() {
+                separator(sub);
+                for (i, snapshot) in snapshots.iter().enumerate() {
+                    item(
+                        sub,
+                        SNAPSHOT_BASE + i,
+                        &snapshot.name.replace('&', "&&"),
+                        false,
+                    );
+                }
+                separator(sub);
+                item(sub, CLEAR_SNAPSHOTS, i18n::clear_snapshots(), false);
+            }
+        }
+        if let Some(sub) = popup(
+            layout,
+            t("已隐藏的桌面图标", "Hidden Desktop Icons"),
+            !config.hidden.is_empty(),
+        ) {
+            for (i, path) in config.hidden.iter().take(HIDDEN_LIMIT).enumerate() {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                item(sub, HIDDEN_BASE + i, &name.replace('&', "&&"), false);
+            }
+            if !config.hidden.is_empty() {
+                separator(sub);
+                item(sub, RESTORE_ALL, t("全部还原", "Restore All"), false);
+            }
+        }
+
+        item(layout, EXPORT, t("导出配置…", "Export Config..."), false);
+        item(layout, IMPORT, t("导入配置…", "Import Config..."), false);
+        action(
+            layout,
+            CLEAR_HISTORY,
+            i18n::clear_history(),
+            !config.usage.is_empty(),
+        );
+        item(
+            layout,
+            REBUILD_ICON_CACHE,
+            i18n::rebuild_icon_cache(),
+            false,
+        );
+        item(
+            layout,
             CONFIG,
-            t("打开配置文件夹", "Open settings folder"),
+            t("打开配置文件夹", "Open Config Folder"),
+            false,
+        );
+    }
+    if let Some(keys) = popup(m, t("快捷键", "Hotkeys"), true) {
+        item(
+            keys,
+            HOTKEY,
+            t("修改隐藏快捷键…", "Change Hide Hotkey..."),
             false,
         );
         item(
-            m,
-            CHECK_UPDATE,
-            t("检查更新…", "Check for Updates..."),
+            keys,
+            SEARCH_HOTKEY,
+            t("修改搜索快捷键…", "Change Search Hotkey..."),
             false,
         );
+    }
+    submenu(
+        m,
+        t("语言", "Language"),
+        50,
+        [t("自动", "Auto"), "简体中文", "English"],
+        crate::model::i18n::language_index(&s.lang),
+    );
+    if let Some(updates) = popup(m, t("更新", "Updates"), true) {
         item(
-            m,
+            updates,
             CHECK_ON_STARTUP,
             i18n::check_on_startup(),
             s.check_updates,
         );
-        item(m, QUIT, t("退出", "Exit"), false);
-        let mut p = POINT::default();
+        item(
+            updates,
+            CHECK_UPDATE,
+            t("检查更新…", "Check for Updates..."),
+            false,
+        );
+    }
+    separator(m);
+    item(m, QUIT, t("退出", "Quit"), false);
+    let mut p = POINT::default();
+    // SAFETY: 控制器和根菜单在弹出期间有效，销毁根菜单会释放所有子菜单。
+    unsafe {
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenuEx(

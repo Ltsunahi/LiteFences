@@ -178,10 +178,19 @@ struct State {
     high_surrogate: Option<u16>,
     drop_active: bool,
     drag: Option<POINT>,
+    drag_origin: FenceBounds,
     resizing: bool,
     animation: Option<Animation>,
 }
 impl State {
+    // 与配置保持一致，忽略折叠和临时展开动画的帧高度。
+    fn persisted_bounds(&self) -> FenceBounds {
+        FenceBounds {
+            height: self.expanded_height,
+            ..self.spec.bounds
+        }
+    }
+
     fn focus_color(&self) -> Option<ColorRgba> {
         self.focused
             .then_some(self.spec.accent_override.unwrap_or(self.palette.accent))
@@ -406,6 +415,7 @@ impl FenceWindow {
             menu_active: false,
             highlighted: false,
             drag: None,
+            drag_origin: b,
             resizing: false,
             animation: None,
         };
@@ -851,14 +861,20 @@ impl Runtime {
             loaded.remove(path)
         })
     }
+    fn finish_move(&self) {
+        self.restore_z_order();
+        let s = self.state.borrow();
+        if s.persisted_bounds() != s.drag_origin {
+            drop(s);
+            self.persist();
+        }
+    }
+
     fn persist(&self) {
         let s = self.state.borrow();
         let event = FenceEvent::Geometry {
             id: s.spec.id,
-            bounds: FenceBounds {
-                height: s.expanded_height,
-                ..s.spec.bounds
-            },
+            bounds: s.persisted_bounds(),
             rolled_up: s.spec.rolled_up,
         };
         drop(s);
@@ -1489,6 +1505,7 @@ impl Runtime {
                 self.toggle();
             }
             HitTarget::Header if !s.spec.settings.locked => {
+                s.drag_origin = s.persisted_bounds();
                 s.drag = Some(POINT { x, y });
                 drop(s);
                 // SAFETY: 抬起或失去捕获时结束拖动。
@@ -1703,12 +1720,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 };
             }
         }
-        WM_ENTERSIZEMOVE => rt.state.borrow_mut().resizing = true,
+        WM_ENTERSIZEMOVE => {
+            let mut s = rt.state.borrow_mut();
+            s.drag_origin = s.persisted_bounds();
+            s.resizing = true;
+        }
         WM_EXITSIZEMOVE => {
             rt.state.borrow_mut().resizing = false;
             rt.hover(false);
-            rt.restore_z_order();
-            rt.persist();
+            rt.finish_move();
         }
         WM_MOVE => {
             let mut s = rt.state.borrow_mut();
@@ -1850,8 +1870,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         let _ = ReleaseCapture();
                     }
                 }
-                rt.restore_z_order();
-                rt.persist();
+                rt.finish_move();
             }
         }
         WM_RBUTTONUP => {
