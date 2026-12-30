@@ -138,7 +138,22 @@ fn properties() -> D2D1_BITMAP_PROPERTIES1 {
         ..Default::default()
     }
 }
+// 搜索窗口与分组共用交换链和合成效果。
+pub(super) type SearchSurface = FenceSurface;
+
 impl FenceSurface {
+    pub(super) fn fade_in(&self) -> Result<()> {
+        self.fade(true)
+    }
+
+    pub(super) fn clear_fade(&self) -> Result<()> {
+        // SAFETY: 解除本设备视觉对象的效果，恢复默认不透明度。
+        unsafe {
+            self.visual.SetEffect(None)?;
+            self.shared.composition.Commit()
+        }
+    }
+
     pub fn new(shared: Rc<D2dShared>, hwnd: HWND, width: u32, height: u32) -> Result<Self> {
         Self::create(shared, hwnd, width, height, true)
     }
@@ -433,7 +448,7 @@ impl FenceSurface {
                     &row.name,
                     &label,
                     rect(68. * d, y, x - 12. * d, bottom),
-                    p.text_primary.with_alpha(p.text_primary.a * opacity),
+                    p.item_text(i == selected, opacity),
                 );
                 dc.FillRoundedRectangle(
                     &round(rect(x, y + 11. * d, w - 21. * d, bottom - 11. * d), 6. * d),
@@ -443,8 +458,16 @@ impl FenceSurface {
                     &row.group,
                     &badge,
                     rect(x + 8. * d, y, w - 26. * d, bottom),
-                    p.text_secondary,
+                    if p.high_contrast {
+                        p.highlight_text
+                    } else {
+                        p.text_secondary
+                    },
                 );
+            }
+            // 无边框窗口可能不绘制 DWM 非客户区边框。
+            if p.high_contrast {
+                dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
             }
             dc.EndDraw(None, None)?;
             self.chain.Present(1, DXGI_PRESENT(0)).ok()
@@ -530,7 +553,11 @@ impl FenceSurface {
                         dc.DrawLine(
                             tip,
                             point(cx + dx * d, cy + dy * d),
-                            ink(p.text_primary),
+                            ink(if p.high_contrast && state.back_button_hovered {
+                                p.highlight_text
+                            } else {
+                                p.text_primary
+                            }),
                             1.7 * d,
                             None,
                         );
@@ -609,7 +636,11 @@ impl FenceSurface {
                             radiusX: 1.5 * d,
                             radiusY: 1.5 * d,
                         },
-                        ink(p.fold_chevron),
+                        ink(if p.high_contrast && state.menu_button_hovered {
+                            p.highlight_text
+                        } else {
+                            p.fold_chevron
+                        }),
                     );
                 }
             }
@@ -636,7 +667,11 @@ impl FenceSurface {
                         message,
                         format,
                         bounds(layout.viewport),
-                        p.text_secondary.with_alpha(0.65),
+                        if p.high_contrast {
+                            p.text_secondary
+                        } else {
+                            p.text_secondary.with_alpha(0.65)
+                        },
                     );
                 }
                 for (i, (tile, item)) in visible() {
@@ -708,7 +743,7 @@ impl FenceSurface {
                         item.label,
                         &label,
                         rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale),
-                        p.text_primary.with_alpha(p.text_primary.a * opacity),
+                        p.item_text(selected || state.hovered_tile == Some(i), opacity),
                     );
                 }
                 if let Some(r) = state.marquee
@@ -749,6 +784,10 @@ impl FenceSurface {
                     2. * d,
                     None,
                 );
+            }
+            // 无边框窗口可能不绘制 DWM 非客户区边框。
+            if p.high_contrast {
+                dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
             }
             dc.EndDraw(None, None)?;
             self.chain.Present(1, DXGI_PRESENT(0)).ok()

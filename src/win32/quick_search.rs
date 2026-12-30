@@ -1,5 +1,5 @@
 use super::{
-    d2d::{D2dShared, FenceSurface, IconLoader, is_device_lost},
+    d2d::{D2dShared, IconLoader, SearchSurface, is_device_lost},
     desktop_host, dwm,
     fence_window::{FenceEvent, FenceWindow},
     theme::{self, FluentPalette},
@@ -62,7 +62,7 @@ impl Drop for Window {
     }
 }
 pub struct QuickSearch {
-    surface: RefCell<Option<FenceSurface>>,
+    surface: RefCell<Option<SearchSurface>>,
     loader: IconLoader,
     emit: Rc<dyn Fn(FenceEvent)>,
     size: (u32, u32),
@@ -185,12 +185,6 @@ impl QuickSearch {
         {
             return Err(io::Error::last_os_error());
         }
-        dwm::apply_window_material(
-            NativeWindow(hwnd),
-            config.settings.backdrop,
-            palette.is_dark,
-            None,
-        );
         // SAFETY: 子控件由父窗口管理，宽字符串只在创建期间使用。
         let edit = unsafe {
             CreateWindowExW(
@@ -235,7 +229,7 @@ impl QuickSearch {
             SendMessageW(edit, WM_SETFONT, window.font as usize, 1);
         }
         // 合成层置于 EDIT 下方，保留原生输入法及选区绘制。
-        let surface = FenceSurface::create(
+        let surface = SearchSurface::create(
             shared,
             NativeWindow(hwnd),
             width as u32,
@@ -257,6 +251,11 @@ impl QuickSearch {
             selected: 0,
         };
         search.refresh(config, fences)?;
+        if desktop_host::animations_enabled()
+            && let Some(surface) = search.surface.get_mut()
+        {
+            let _ = surface.fade_in();
+        }
         // SAFETY: 父子窗口均属于当前 UI 线程。
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
@@ -268,6 +267,11 @@ impl QuickSearch {
     pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
         self.palette =
             theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
+        dwm::apply_window_material(
+            NativeWindow(self.window.hwnd),
+            config.settings.backdrop,
+            &self.palette,
+        );
         COLORS.set((
             self.palette.text_primary.to_colorref_bgr(),
             self.palette.header_tint.to_colorref_bgr(),
@@ -360,7 +364,7 @@ impl QuickSearch {
     pub fn recreate_surface(&self, shared: Rc<D2dShared>) -> windows::core::Result<()> {
         self.surface.take();
         let (w, h) = self.size;
-        let surface = FenceSurface::create(shared, NativeWindow(self.window.hwnd), w, h, false)?;
+        let surface = SearchSurface::create(shared, NativeWindow(self.window.hwnd), w, h, false)?;
         self.surface.replace(Some(surface));
         self.render()
     }

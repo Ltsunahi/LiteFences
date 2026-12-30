@@ -1,3 +1,4 @@
+pub mod color;
 pub mod config;
 pub mod groups;
 pub mod i18n;

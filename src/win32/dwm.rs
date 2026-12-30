@@ -22,12 +22,26 @@ pub fn apply_window_theme(hwnd: HWND, is_dark: bool) {
 pub fn apply_window_material(
     hwnd: HWND,
     backdrop: BackdropStyle,
-    is_dark: bool,
-    border_bgr: Option<u32>,
+    palette: &super::theme::FluentPalette,
 ) {
+    let is_dark = palette.is_dark;
     apply_window_theme(hwnd, is_dark);
-    if let Some(color) = border_bgr {
-        let _ = set(hwnd, DWMWA_BORDER_COLOR, color);
+    let border = if palette.high_contrast {
+        palette.border.to_colorref_bgr()
+    } else {
+        DWMWA_COLOR_DEFAULT
+    };
+    let _ = set(hwnd, DWMWA_BORDER_COLOR, border);
+    if palette.high_contrast {
+        // 同时撤销旧版系统可能残留的 Acrylic 和玻璃边距。
+        if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0 as u32).is_err() {
+            legacy_acrylic(hwnd, is_dark, false);
+        }
+        // SAFETY: 零边距结构在同步调用期间有效。
+        unsafe {
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+        }
+        return;
     }
     let margins = MARGINS {
         cxLeftWidth: -1,
@@ -45,11 +59,11 @@ pub fn apply_window_material(
         BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
     };
     if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, material.0 as u32).is_err() {
-        legacy_acrylic(hwnd, is_dark);
+        legacy_acrylic(hwnd, is_dark, true);
     }
 }
 
-fn legacy_acrylic(hwnd: HWND, dark: bool) {
+fn legacy_acrylic(hwnd: HWND, dark: bool, enabled: bool) {
     #[repr(C)]
     struct AccentPolicy {
         state: u32,
@@ -65,7 +79,7 @@ fn legacy_acrylic(hwnd: HWND, dark: bool) {
     }
     type Apply = unsafe extern "system" fn(HWND, *mut Attribute) -> i32;
     let mut policy = AccentPolicy {
-        state: 4,
+        state: if enabled { 4 } else { 0 },
         flags: 2,
         gradient: if dark { 0xcc202020 } else { 0xccf3f3f3 },
         animation: 0,

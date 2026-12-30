@@ -568,6 +568,13 @@ impl FenceWindow {
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), HIDE_TIMER);
         }
+        if !desktop_host::animations_enabled() {
+            if let Some(surface) = self.inner.surface.borrow().as_ref() {
+                let _ = surface.clear_fade();
+            }
+            self.show(visible);
+            return;
+        }
         let animated = self
             .inner
             .surface
@@ -718,14 +725,15 @@ impl Runtime {
         }
     }
     fn material(&self) {
-        let (style, dark) = {
+        let (style, palette) = {
             let s = self.state.borrow();
             (
                 s.spec.backdrop_override.unwrap_or(s.spec.settings.backdrop),
-                s.palette.is_dark,
+                s.palette,
             )
         };
-        dwm::apply_window_material(self.hwnd, style, dark, None);
+        dwm::apply_window_material(self.hwnd, style, &palette);
+        let dark = palette.is_dark;
         if let Some(tip) = &self.tooltip {
             tip.hide();
             // SAFETY: 提示窗口属于当前线程，主题名为静态宽字符串。
@@ -789,7 +797,11 @@ impl Runtime {
             .collect();
         let state = FenceRenderState {
             title: s.title(),
-            accent_override: s.spec.accent_override,
+            accent_override: if s.palette.high_contrast {
+                None
+            } else {
+                s.spec.accent_override
+            },
             items: &items,
             header_hovered: s.header_hovered,
             locked: s.spec.settings.locked,
@@ -956,7 +968,11 @@ impl Runtime {
         });
         s.scroll_goal = s.scroll_y;
         drop(s);
-        self.timer();
+        if desktop_host::animations_enabled() {
+            self.timer();
+        } else {
+            self.tick(true);
+        }
     }
     fn track_edge(&self, x: i32, y: i32) {
         let mut s = self.state.borrow_mut();

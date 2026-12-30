@@ -2,7 +2,15 @@ use crate::model::config::ThemeMode;
 use windows::{
     Win32::{
         Foundation::FreeLibrary,
+        Graphics::Gdi::{
+            COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+            GetSysColor,
+        },
         System::{LibraryLoader::*, Registry::*},
+        UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
+        },
     },
     core::{PCSTR, PCWSTR, w},
 };
@@ -38,6 +46,8 @@ impl ColorRgba {
 #[derive(Clone, Copy, Debug)]
 pub struct FluentPalette {
     pub is_dark: bool,
+    pub high_contrast: bool,
+    pub highlight_text: ColorRgba,
     pub accent: ColorRgba,
     pub surface_tint: ColorRgba,
     pub header_tint: ColorRgba,
@@ -50,6 +60,18 @@ pub struct FluentPalette {
     pub scrollbar: ColorRgba,
     pub fold_chevron: ColorRgba,
 }
+impl FluentPalette {
+    pub(super) fn item_text(&self, highlighted: bool, opacity: f32) -> ColorRgba {
+        if !self.high_contrast {
+            self.text_primary.with_alpha(opacity)
+        } else if highlighted {
+            self.highlight_text
+        } else {
+            self.text_primary
+        }
+    }
+}
+
 fn dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     let mut size = 4;
@@ -80,7 +102,59 @@ pub fn query_system_accent_color() -> ColorRgba {
         .to_le_bytes();
     ColorRgba::rgb(r, g, b)
 }
+pub fn query_high_contrast() -> bool {
+    let mut info = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 两处大小均与栈上结构一致，系统同步写入。
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            info.cbSize,
+            Some((&raw mut info).cast()),
+            Default::default(),
+        )
+    };
+    result.is_ok() && info.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+fn high_contrast_palette() -> FluentPalette {
+    let channels = |index| {
+        // SAFETY: 只查询系统定义的颜色索引，返回值为 COLORREF。
+        let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+        (r, g, b)
+    };
+    let color = |index| {
+        let (r, g, b) = channels(index);
+        ColorRgba::rgb(r, g, b)
+    };
+    let (r, g, b) = channels(COLOR_WINDOW);
+    let window = ColorRgba::rgb(r, g, b);
+    let text = color(COLOR_WINDOWTEXT);
+    let accent = color(COLOR_HIGHLIGHT);
+    FluentPalette {
+        high_contrast: true,
+        is_dark: crate::model::color::is_dark_background(r, g, b),
+        highlight_text: color(COLOR_HIGHLIGHTTEXT),
+        accent,
+        surface_tint: window,
+        header_tint: window,
+        border: text,
+        text_primary: text,
+        text_secondary: color(COLOR_GRAYTEXT),
+        tile_hover: accent,
+        tile_selected: accent,
+        drop_highlight: accent,
+        scrollbar: text,
+        fold_chevron: text,
+    }
+}
+
 pub fn resolve_palette(mode: ThemeMode, fence_opacity: f32) -> FluentPalette {
+    if query_high_contrast() {
+        return high_contrast_palette();
+    }
     let is_dark = match mode {
         ThemeMode::System => query_system_dark_mode(),
         ThemeMode::Dark => true,
@@ -113,6 +187,8 @@ pub fn resolve_palette(mode: ThemeMode, fence_opacity: f32) -> FluentPalette {
     let header_alpha = (opacity * if is_dark { 0.54 } else { 0.64 }).clamp(0.12, 0.82);
     FluentPalette {
         is_dark,
+        high_contrast: false,
+        highlight_text: ink,
         accent,
         surface_tint: surface.with_alpha(surface_alpha),
         header_tint: header.with_alpha(header_alpha),

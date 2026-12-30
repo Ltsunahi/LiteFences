@@ -13,6 +13,20 @@ use windows::{
 pub const FENCE_EX_STYLE: WINDOW_EX_STYLE =
     WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
 
+pub fn animations_enabled() -> bool {
+    let mut enabled = BOOL::default();
+    // SAFETY: SPI_GETCLIENTAREAANIMATION 同步写入一个 BOOL。
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            Default::default(),
+        )
+    };
+    result.is_err() || enabled.as_bool()
+}
+
 pub fn is_foreground_fullscreen() -> bool {
     // SAFETY: 只查询前台窗口，进程号和类名写入局部缓冲区。
     let hwnd = unsafe { GetForegroundWindow() };
