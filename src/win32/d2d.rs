@@ -340,7 +340,7 @@ impl FenceSurface {
 
     pub(super) fn render_search(
         &mut self,
-        rows: &[&super::quick_search::Entry],
+        rows: &[&super::quick_search::SearchRow],
         selected: usize,
         d: f32,
         p: &FluentPalette,
@@ -445,7 +445,8 @@ impl FenceSurface {
                     dc.FillEllipse(&dot, ink(p.text_secondary));
                     dc.DrawEllipse(&dot, ink(p.surface_tint), d, None);
                 }
-                let x = w - (38. + 13. * row.group.chars().count().min(8) as f32) * d;
+                let badge_x = w - (38. + 13. * row.group.chars().count().min(8) as f32) * d;
+                let x = badge_x - if row.accent.is_some() { 11. * d } else { 0. };
                 text(
                     &row.name,
                     &label,
@@ -456,10 +457,20 @@ impl FenceSurface {
                     &round(rect(x, y + 11. * d, w - 21. * d, bottom - 11. * d), 6. * d),
                     ink(p.tile_hover),
                 );
+                if let Some(accent) = row.accent {
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: point(x + 11. * d, (y + bottom) * 0.5),
+                            radiusX: 3. * d,
+                            radiusY: 3. * d,
+                        },
+                        ink(accent),
+                    );
+                }
                 text(
                     &row.group,
                     &badge,
-                    rect(x + 8. * d, y, w - 26. * d, bottom),
+                    rect(badge_x + 8. * d, y, w - 26. * d, bottom),
                     if p.high_contrast {
                         p.highlight_text
                     } else {

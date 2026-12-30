@@ -96,6 +96,7 @@ pub const FOLD_ALL: usize = 74;
 pub const EXPAND_ALL: usize = 75;
 pub const LOCK_LAYOUT: usize = 72;
 pub const IGNORE_FULLSCREEN: usize = 73;
+pub const CLEAR_SNAPSHOTS: usize = 82;
 pub const SAVE_LAYOUT: usize = 70;
 pub const RESTORE_ALL: usize = 71;
 pub const SNAPSHOT_BASE: usize = 100;
@@ -277,6 +278,8 @@ pub(crate) fn menu(
                         false,
                     );
                 }
+                AppendMenuW(sub, MF_SEPARATOR, 0, null());
+                item(sub, CLEAR_SNAPSHOTS, i18n::clear_snapshots(), false);
             }
         }
         if let Some(sub) = popup(

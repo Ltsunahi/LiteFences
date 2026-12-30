@@ -102,6 +102,7 @@ pub enum FenceEvent {
         screen_x: i32,
         screen_y: i32,
     },
+    FoldAll(bool),
     Undo,
     Redo,
     RenameItem(usize, PathBuf),
@@ -489,9 +490,13 @@ impl FenceWindow {
     pub(crate) fn item_count(&self) -> usize {
         self.inner.state.borrow().spec.items.len()
     }
-    pub(crate) fn search_items(&self) -> (String, Vec<FenceItem>) {
+    pub(crate) fn search_items(&self) -> (String, Vec<FenceItem>, Option<ColorRgba>) {
         let s = self.inner.state.borrow();
-        (s.title().to_owned(), s.spec.items.clone())
+        (
+            s.title().to_owned(),
+            s.spec.items.clone(),
+            s.spec.accent_override,
+        )
     }
     pub fn group_title(&self) -> Option<String> {
         let s = self.inner.state.borrow();
@@ -1270,6 +1275,8 @@ impl Runtime {
             VK_Z if ctrl && !shift => FenceEvent::Undo,
             VK_Y | VK_Z if ctrl => FenceEvent::Redo,
             VK_BACK if portal && s.spec.can_go_up => FenceEvent::GoUp(id),
+            VK_C if ctrl && shift => FenceEvent::FoldAll(true),
+            VK_E if ctrl && shift => FenceEvent::FoldAll(false),
             VK_C if ctrl && current.is_some() => FenceEvent::CopyPaths(paths()),
             VK_DELETE if !portal && current.is_some() => FenceEvent::RemoveItems(id, paths()),
             VK_RETURN => {

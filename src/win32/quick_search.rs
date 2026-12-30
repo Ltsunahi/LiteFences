@@ -2,7 +2,7 @@ use super::{
     d2d::{D2dShared, IconLoader, SearchSurface, is_device_lost},
     desktop_host, dwm,
     fence_window::{FenceEvent, FenceWindow},
-    theme::{self, FluentPalette},
+    theme::{self, ColorRgba, FluentPalette},
     to_wide,
 };
 use crate::model::i18n::{self, t};
@@ -37,11 +37,12 @@ const UPDATE: u32 = WM_APP + 5;
 thread_local! {
     static COLORS: Cell<(u32,u32)> = const { Cell::new((0,0)) };
 }
-pub(super) struct Entry {
+pub(super) struct SearchRow {
     pub path: PathBuf,
     pub custom_icon: Option<PathBuf>,
     pub name: String,
     pub group: String,
+    pub accent: Option<ColorRgba>,
     pub is_offline: bool,
     key: SearchKey,
     usage: (u32, u64),
@@ -70,7 +71,7 @@ pub struct QuickSearch {
     edit: HWND,
     palette: FluentPalette,
     scale: f32,
-    entries: Vec<Entry>,
+    entries: Vec<SearchRow>,
     matches: Vec<usize>,
     selected: usize,
 }
@@ -300,7 +301,7 @@ impl QuickSearch {
         }
         let mut seen = HashSet::new();
         for fence in fences {
-            let (group, items) = fence.search_items();
+            let (group, items, accent) = fence.search_items();
             let group_key = Rc::new(SearchKey::new(&group, ""));
             for item in items {
                 let path = item.path.to_string_lossy();
@@ -308,7 +309,7 @@ impl QuickSearch {
                 if !seen.insert(id.clone()) {
                     continue;
                 }
-                self.entries.push(Entry {
+                self.entries.push(SearchRow {
                     usage: config
                         .usage
                         .get(&id)
@@ -319,6 +320,7 @@ impl QuickSearch {
                     is_offline: item.is_offline,
                     path: item.path,
                     group: group.clone(),
+                    accent,
                 });
             }
         }

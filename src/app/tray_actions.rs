@@ -4,11 +4,11 @@ use super::*;
 impl App {
     pub(super) fn menu(&mut self) -> io::Result<bool> {
         let icons = self.flag.is_file();
-        let store = SnapshotStore::load_from_path(&config_dir().join("snapshots.json"))
-            .unwrap_or_else(|e| {
-                log(&format!("读取布局快照失败 {e}"));
-                SnapshotStore::default()
-            });
+        let snapshot_path = config_dir().join("snapshots.json");
+        let mut store = SnapshotStore::load_from_path(&snapshot_path).unwrap_or_else(|e| {
+            log(&format!("读取布局快照失败 {e}"));
+            SnapshotStore::default()
+        });
         let cmd = tray::menu(
             self.hwnd,
             &self.config,
@@ -38,21 +38,10 @@ impl App {
                 self.config.usage.clear();
                 self.save_usage_and_refresh();
             }
-            tray::FOLD_ALL | tray::EXPAND_ALL => {
-                let rolled_up = cmd == tray::FOLD_ALL;
-                let before = self.config.clone();
-                for group in &mut self.config.groups {
-                    group.collapsed = rolled_up;
-                }
-                for portal in &mut self.config.portals {
-                    portal.collapsed = rolled_up;
-                }
-                for window in self.windows.borrow().iter() {
-                    window.set_rolled_up(rolled_up);
-                }
-                if before != self.config {
-                    self.undo.push((before, self.revision));
-                    self.save_layout();
+            tray::FOLD_ALL | tray::EXPAND_ALL => self.fold_all(cmd == tray::FOLD_ALL),
+            tray::CLEAR_SNAPSHOTS => {
+                if store.clear() {
+                    store.save_to_path(&snapshot_path)?;
                 }
             }
             tray::DOUBLE_CLICK_HIDE => {

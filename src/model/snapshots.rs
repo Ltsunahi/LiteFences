@@ -33,6 +33,12 @@ impl SnapshotStore {
         replace(path, &serde_json::to_vec_pretty(self)?)
     }
 
+    pub fn clear(&mut self) -> bool {
+        let changed = !self.snapshots.is_empty();
+        self.snapshots.clear();
+        changed
+    }
+
     pub fn capture(&mut self, name: String, created_unix: u64, config: &Config) {
         self.snapshots.insert(
             0,
@@ -124,6 +130,16 @@ mod tests {
         store.save_to_path(&path)?;
         assert_eq!(SnapshotStore::load_from_path(&path)?, store);
         fs::remove_file(path)
+    }
+
+    #[test]
+    fn clear_reports_only_removed_snapshots() {
+        let mut store = SnapshotStore::default();
+        store.capture("工作".into(), 1, &layout());
+        store.capture("阅读".into(), 2, &layout());
+        assert!(store.clear());
+        assert!(store.snapshots.is_empty());
+        assert!(!store.clear());
     }
 
     #[test]

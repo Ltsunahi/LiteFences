@@ -866,6 +866,23 @@ impl App {
         }
     }
 
+    fn fold_all(&mut self, rolled_up: bool) {
+        let before = self.config.clone();
+        for group in &mut self.config.groups {
+            group.collapsed = rolled_up;
+        }
+        for portal in &mut self.config.portals {
+            portal.collapsed = rolled_up;
+        }
+        for window in self.windows.borrow().iter() {
+            window.set_rolled_up(rolled_up);
+        }
+        if before != self.config {
+            self.undo.push((before, self.revision));
+            self.save_layout();
+        }
+    }
+
     fn event(&mut self, event: FenceEvent) -> io::Result<()> {
         use FenceEvent::*;
         let n = self.config.groups.len();
@@ -973,6 +990,7 @@ impl App {
                     })?;
                 }
             }
+            FoldAll(rolled_up) => self.fold_all(rolled_up),
             Undo => self.history(false)?,
             Redo => self.history(true)?,
             RenameItem(id, path) => {

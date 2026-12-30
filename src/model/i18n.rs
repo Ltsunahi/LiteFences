@@ -39,6 +39,10 @@ pub fn check_on_startup() -> &'static str {
     t("启动时检查更新", "Check Updates on Startup")
 }
 
+pub fn clear_snapshots() -> &'static str {
+    t("清空快照", "Clear Snapshots")
+}
+
 pub fn clear_history() -> &'static str {
     t("清空常用记录", "Clear Frequent History")
 }
@@ -143,11 +147,11 @@ mod tests {
         set_language("zh");
         let labels = || (double_click_hide(), snap_to_edges(), add_files());
         let zh_labels = labels();
-        let zh_commands = (check_on_startup(), clear_history());
+        let zh_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
         let en_labels = labels();
-        let en_commands = (check_on_startup(), clear_history());
+        let en_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let en = format_tile_tooltip("File", "path", true);
         LANGUAGE.store(previous, Ordering::Relaxed);
         assert_eq!(
@@ -162,10 +166,14 @@ mod tests {
                 "Add Files..."
             )
         );
-        assert_eq!(zh_commands, ("启动时检查更新", "清空常用记录"));
+        assert_eq!(zh_commands, ("启动时检查更新", "清空常用记录", "清空快照"));
         assert_eq!(
             en_commands,
-            ("Check Updates on Startup", "Clear Frequent History")
+            (
+                "Check Updates on Startup",
+                "Clear Frequent History",
+                "Clear Snapshots"
+            )
         );
         assert_eq!(zh, "文件\r\npath [离线]");
         assert_eq!(en, "File\r\npath [Offline]");
