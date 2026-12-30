@@ -275,6 +275,13 @@ fn prompt_input(
             to_wide("Segoe UI").as_ptr(),
         )
     };
+    if font.is_null() {
+        // SAFETY: 尚未创建子控件，释放本线程创建的对话框。
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        return None;
+    }
     let mut edit = null_mut();
     for (kind, text, id, style, x, y, width) in [
         ("STATIC", prompt, 0, 0, 18, 16, 392),
@@ -356,8 +363,16 @@ fn prompt_input(
     let mut answer = None;
     while !done {
         // SAFETY: 本线程消息存储在整个分派期间有效。
-        if unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } <= 0 {
-            break;
+        match unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } {
+            0 => {
+                // SAFETY: 将嵌套循环取走的退出请求交还给外层消息泵。
+                unsafe {
+                    PostQuitMessage(msg.wParam as i32);
+                }
+                break;
+            }
+            -1 => break,
+            _ => {}
         }
         if let Some(keys) = recording.as_deref_mut() {
             // 本程序已注册的组合键由系统转换为热键消息，录制期间不执行。

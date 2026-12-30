@@ -515,6 +515,7 @@ impl FenceWindow {
             hwnd,
             Box::new(move |active| {
                 if let Some(rt) = hover.upgrade()
+                    && rt.alive.get()
                     && let Ok(mut s) = rt.state.try_borrow_mut()
                     && s.drop_active != active
                 {
@@ -845,6 +846,9 @@ impl Runtime {
         }
     }
     fn hover(&self, entering: bool) {
+        if !self.alive.get() {
+            return;
+        }
         {
             let s = self.state.borrow();
             if !s.spec.rolled_up && s.hover_timer.is_none() {
@@ -882,8 +886,8 @@ impl Runtime {
             if let Some(id) = s.hover_timer.take() {
                 let _ = KillTimer(Some(self.hwnd), id);
             }
-            if let Some(id) = next
-                && SetTimer(
+            if let Some(id) = next {
+                if SetTimer(
                     Some(self.hwnd),
                     id,
                     match id {
@@ -893,8 +897,14 @@ impl Runtime {
                     },
                     None,
                 ) != 0
-            {
-                s.hover_timer = next;
+                {
+                    s.hover_timer = next;
+                } else if s.hover_unrolled {
+                    // 无法继续检查鼠标位置时，结束临时展开。
+                    s.hover_unrolled = false;
+                    drop(s);
+                    self.animate();
+                }
             }
         }
     }
@@ -1100,19 +1110,23 @@ impl Runtime {
         }
     }
     fn highlight(target: Option<HWND>) {
-        WINDOWS.with_borrow(|all| {
-            for rt in all.values().filter_map(Weak::upgrade) {
-                let mut s = rt.state.borrow_mut();
-                let active = target == Some(rt.hwnd);
-                if s.highlighted != active {
-                    s.highlighted = active;
-                    drop(s);
-                    rt.hide_tooltip();
-                    rt.hover(false);
-                    rt.invalidate();
-                }
+        // 提示窗口会同步回调，期间允许 WM_NCDESTROY 修改窗口表。
+        let windows =
+            WINDOWS.with_borrow(|all| all.values().filter_map(Weak::upgrade).collect::<Vec<_>>());
+        for rt in windows {
+            if !rt.alive.get() {
+                continue;
             }
-        });
+            let mut s = rt.state.borrow_mut();
+            let active = target == Some(rt.hwnd);
+            if s.highlighted != active {
+                s.highlighted = active;
+                drop(s);
+                rt.hide_tooltip();
+                rt.hover(false);
+                rt.invalidate();
+            }
+        }
     }
     fn update_marquee(&self, x: i32, y: i32) {
         let mut s = self.state.borrow_mut();
@@ -1878,8 +1892,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     let x = l.0 as i16 as i32;
     let y = (l.0 >> 16) as i16 as i32;
     match msg {
+        // 分组由应用统一管理，Alt+F4 不能单独销毁仍在使用的句柄。
+        WM_CLOSE => {}
         WM_DESTROY => {
             rt.alive.set(false);
+            // SAFETY: 这些编号仅用于本窗口，无需借用可能正被回调使用的状态。
+            for id in [
+                TIMER,
+                HIDE_TIMER,
+                HOVER_OPEN_TIMER,
+                HOVER_CLOSE_TIMER,
+                HOVER_CHECK_TIMER,
+            ] {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), id);
+                }
+            }
             if rt.registered.replace(false) {
                 let _ = drop_target::revoke_drop_target(hwnd);
             }
@@ -1888,6 +1916,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             WINDOWS.with_borrow_mut(|map| map.remove(&(hwnd.0 as isize)));
             return default();
         }
+        _ if !rt.alive.get() => return default(),
         WM_WINDOWPOSCHANGING => {
             let s = rt.state.borrow();
             if !s.resizing && s.drag.is_none() {
@@ -1930,16 +1959,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             // SAFETY: 在消息返回前复制建议矩形。
             let rect = unsafe { *(l.0 as *const RECT) };
             let mut s = rt.state.borrow_mut();
-            let dpi = (w.0 as u16 as u32).max(1);
-            s.expanded_height =
-                (s.expanded_height as f64 * dpi as f64 / s.dpi as f64).round() as i32;
+            let dpi = w.0 as u16 as u32;
+            if dpi == 0 {
+                drop(s);
+                return default();
+            }
+            s.expanded_height = scale_for_dpi(s.expanded_height, s.dpi, dpi);
             s.dpi = dpi;
-            s.animation = None;
+            let animating = s.animation.take().is_some();
             s.layout();
-            let height = if s.hover_unrolled {
+            // 动画中建议矩形只反映当前帧，不能用它替代展开目标。
+            let height = if s.spec.rolled_up && !s.hover_unrolled {
+                s.px(36).min(s.expanded_height)
+            } else if s.hover_unrolled || animating {
                 s.expanded_height
-            } else if s.spec.rolled_up {
-                s.px(36)
             } else {
                 rect.bottom - rect.top
             };
@@ -1953,6 +1986,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     height,
                 },
             );
+            if animating {
+                // 动画被 DPI 切换终止，补上正常结束时的悬停检查。
+                rt.hover(false);
+            }
             rt.invalidate();
         }
         // 合并密集的尺寸变更，在下一次 WM_PAINT 统一调整交换链并提交。

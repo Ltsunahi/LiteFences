@@ -1,5 +1,25 @@
 use super::config::FenceBounds;
 
+/// 按新旧 DPI 比例四舍五入。任一读数无效时保留原尺寸。
+pub fn scale_for_dpi(value: i32, old_dpi: u32, new_dpi: u32) -> i32 {
+    if old_dpi == 0 || new_dpi == 0 {
+        return value;
+    }
+    (f64::from(value) * f64::from(new_dpi) / f64::from(old_dpi)).round() as i32
+}
+
+/// 搜索框、输入字体和结果行共用窗口缩放比例，完整列表须能放入工作区。
+pub fn quick_search_scale(window_dpi: u32, monitor_dpi: u32, area: RectI) -> f32 {
+    let dpi = if window_dpi == 0 {
+        monitor_dpi
+    } else {
+        window_dpi
+    };
+    (dpi as f32 / 96.)
+        .min(area.width as f32 / 600.)
+        .min(area.height as f32 / 460.)
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RectI {
     pub x: i32,
@@ -516,6 +536,43 @@ pub fn move_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dpi_scaling_rounds_and_preserves_expanded_height() {
+        let height = scale_for_dpi(320, 96, 144);
+        assert_eq!(height, 480);
+        assert_eq!(scale_for_dpi(height, 144, 96), 320);
+        assert_eq!(scale_for_dpi(101, 96, 144), 152);
+        assert_eq!(scale_for_dpi(-101, 96, 144), -152);
+        assert_eq!(scale_for_dpi(320, 0, 144), 320);
+        assert_eq!(scale_for_dpi(320, 96, 0), 320);
+        assert_eq!(scale_for_dpi(i32::MAX, 96, 192), i32::MAX);
+    }
+    #[test]
+    fn search_prefers_window_dpi_and_fits_small_work_areas() {
+        let area = RectI {
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        };
+        assert_eq!(quick_search_scale(144, 96, area), 1.5);
+        assert_eq!(quick_search_scale(96, 144, area), 1.);
+        assert_eq!(quick_search_scale(0, 144, area), 1.5);
+        assert_eq!(
+            quick_search_scale(192, 96, RectI { width: 750, ..area }),
+            1.25
+        );
+        assert_eq!(
+            quick_search_scale(
+                192,
+                96,
+                RectI {
+                    height: 690,
+                    ..area
+                }
+            ),
+            1.5
+        );
+    }
     #[test]
     fn range_selection() {
         assert_eq!(select_range(1, 3, 5), [1, 2, 3]);

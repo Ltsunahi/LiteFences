@@ -9,6 +9,7 @@ use crate::model::i18n::{self, t};
 use crate::model::{
     config::Config,
     groups,
+    layout::quick_search_scale,
     rules::{SearchKey, quick_matches},
 };
 use std::{
@@ -24,7 +25,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 pub(super) fn row_bounds(index: usize, width: f32, scale: f32) -> [f32; 4] {
@@ -124,17 +125,8 @@ impl QuickSearch {
         let (area, dpi) =
             desktop_host::monitor_area(windows::Win32::Graphics::Gdi::HMONITOR(monitor))
                 .unwrap_or_else(desktop_host::primary_work_area);
-        let scale = (dpi as f32 / 96.)
-            .min(area.width as f32 / 600.)
-            .min(area.height as f32 / 460.);
-        let px = |n: f32| (n * scale).round() as i32;
-        let (width, height) = (px(600.), px(454.));
         let palette =
             theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
-        COLORS.set((
-            palette.text_primary.to_colorref_bgr(),
-            palette.header_tint.to_colorref_bgr(),
-        ));
         let class = to_wide("LiteFencesQuickSearch");
         // SAFETY: 同一进程内注册固定窗口过程，类名在创建期间有效。
         let instance = unsafe { GetModuleHandleW(null()) };
@@ -154,10 +146,10 @@ impl QuickSearch {
                 class.as_ptr(),
                 to_wide(t("快速搜索", "Quick search")).as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
-                area.x + (area.width - width) / 2,
-                area.y + (area.height / 3 - height / 2).max(0),
-                width,
-                height,
+                area.x + area.width / 2,
+                area.y + area.height / 2,
+                1,
+                1,
                 null_mut(),
                 null_mut(),
                 instance,
@@ -171,6 +163,28 @@ impl QuickSearch {
             hwnd,
             font: null_mut(),
         };
+        // SAFETY: 先在目标屏幕创建隐藏窗口，以窗口实际 DPI 统一布局和命中测试。
+        let scale = quick_search_scale(unsafe { GetDpiForWindow(hwnd) }, dpi, area);
+        if scale <= 0. {
+            return Err(io::Error::other("没有可用的搜索窗口工作区"));
+        }
+        let px = |n: f32| (n * scale).round() as i32;
+        let (width, height) = (px(600.), px(454.));
+        // SAFETY: 在创建控件和合成表面前确定最终位置及尺寸。
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                area.x + (area.width - width) / 2,
+                area.y + (area.height / 3 - height / 2).max(0),
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
         dwm::apply_window_material(
             NativeWindow(hwnd),
             config.settings.backdrop,
@@ -215,6 +229,9 @@ impl QuickSearch {
                 0,
                 to_wide("Segoe UI Variable Text").as_ptr(),
             );
+            if window.font.is_null() {
+                return Err(io::Error::other("创建快速搜索字体失败"));
+            }
             SendMessageW(edit, WM_SETFONT, window.font as usize, 1);
         }
         // 合成层置于 EDIT 下方，保留原生输入法及选区绘制。
@@ -251,8 +268,13 @@ impl QuickSearch {
     pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
         self.palette =
             theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
+        COLORS.set((
+            self.palette.text_primary.to_colorref_bgr(),
+            self.palette.header_tint.to_colorref_bgr(),
+        ));
         // SAFETY: 同步调用期间窗口和临时字符串均有效。
         unsafe {
+            InvalidateRect(self.edit, null(), 1);
             SetWindowTextW(
                 self.window.hwnd,
                 to_wide(t("快速搜索", "Quick search")).as_ptr(),
@@ -317,9 +339,8 @@ impl QuickSearch {
             .unwrap_or(0);
         let width = (600. * self.scale).round() as i32;
         let height = ((70. + 48. * self.matches.len().max(1) as f32) * self.scale).round() as i32;
-        self.size = (width as u32, height as u32);
         // SAFETY: 搜索栏位置不动，列表高度随结果数量变化，不抢焦点。
-        unsafe {
+        if unsafe {
             SetWindowPos(
                 self.window.hwnd,
                 null_mut(),
@@ -328,8 +349,12 @@ impl QuickSearch {
                 width,
                 height,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
         }
+        self.size = (width as u32, height as u32);
         self.draw()
     }
     pub fn recreate_surface(&self, shared: Rc<D2dShared>) -> windows::core::Result<()> {

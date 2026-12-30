@@ -38,7 +38,6 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 pub struct MouseHook(HHOOK);
 impl MouseHook {
     pub fn install(hwnd: HWND) -> Option<Self> {
-        TARGET.set(hwnd);
         // SAFETY: 回调在安装线程执行，模块在进程期间有效。
         let h = unsafe {
             SetWindowsHookExW(
@@ -48,7 +47,11 @@ impl MouseHook {
                 0,
             )
         };
-        (!h.is_null()).then_some(Self(h))
+        if h.is_null() {
+            return None;
+        }
+        TARGET.set(hwnd);
+        Some(Self(h))
     }
 }
 impl Drop for MouseHook {
@@ -57,6 +60,7 @@ impl Drop for MouseHook {
         unsafe {
             UnhookWindowsHookEx(self.0);
         }
+        TARGET.set(std::ptr::null_mut());
         LAST.set(None);
     }
 }

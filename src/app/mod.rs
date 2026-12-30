@@ -188,6 +188,9 @@ impl Drop for Controller {
         hooks::unregister_hotkey(windows::Win32::Foundation::HWND(self.0), 1);
         // SAFETY: 控制器由创建线程独占。
         unsafe {
+            for id in [SAVE_ICONS, RETRY_DEVICE, DEVICE_REFRESH] {
+                KillTimer(self.0, id);
+            }
             DestroyWindow(self.0);
         }
     }
@@ -424,14 +427,14 @@ impl App {
         }
         Ok(())
     }
-    fn sync_watcher(&mut self) {
+    fn sync_watcher(&mut self, restart: bool) {
         let dirs: Vec<_> = self
             .dirs
             .iter()
             .cloned()
             .chain(self.config.portals.iter().map(|p| PathBuf::from(&p.dir)))
             .collect();
-        if self.watcher.is_some() && self.watched_dirs == dirs {
+        if !restart && self.watcher.is_some() && self.watched_dirs == dirs {
             return;
         }
         match watcher::DesktopWatcher::start(self.hwnd, dirs.clone()) {
@@ -442,12 +445,42 @@ impl App {
             Err(e) => log(&format!("启动目录监听失败 {e}")),
         }
     }
+    fn refresh_search(&mut self) {
+        if let Some(search) = self.search.as_mut()
+            && let Err(e) = search.refresh(&self.config, &self.windows.borrow())
+        {
+            log(&format!("刷新快速搜索失败 {e}"));
+            self.search = None;
+        }
+    }
     fn refresh(&mut self) -> io::Result<()> {
-        self.sync_watcher();
+        let rebuilding = self.windows.borrow().is_empty();
+        if let Err(e) = self.refresh_windows() {
+            self.search = None;
+            if rebuilding {
+                // 丢弃未完成的窗口及其排队操作，下一次刷新从头创建。
+                self.generation += 1;
+                drop(self.windows.take());
+            }
+            self.sync_watcher(false);
+            return Err(e);
+        }
+        // 重建时即使路径相同，原目录也可能已被删除再创建。
+        self.sync_watcher(rebuilding);
+        self.refresh_search();
+        Ok(())
+    }
+    fn refresh_windows(&mut self) -> io::Result<()> {
         self.refresh_desktop()?;
         for i in 0..self.dirs.len() {
             self.portal(i)?;
         }
+        Ok(())
+    }
+    fn refresh_portal(&mut self, i: usize) -> io::Result<()> {
+        self.sync_watcher(false);
+        self.portal(i)?;
+        self.refresh_search();
         Ok(())
     }
     fn portal(&self, i: usize) -> io::Result<()> {
@@ -661,7 +694,8 @@ impl App {
         if !imported && state.1.clears != self.revision.clears {
             self.revision = state.1;
             self.config.usage = state.0.usage;
-            return self.save_usage_and_refresh();
+            self.save_usage_and_refresh();
+            return Ok(());
         }
         if !imported {
             state.0.settings = self.config.settings.clone();
@@ -705,18 +739,28 @@ impl App {
         // 保留旧窗口直到新窗口和配置都就绪，失败时恢复现场。
         let old = self.windows.take();
         let generation = self.generation;
+        let desktop = std::mem::take(&mut self.desktop);
         self.generation += 1;
         if let Err(e) = self
-            .refresh()
+            .refresh_windows()
             .and_then(|_| save_to_path(&self.path, &self.config))
         {
-            self.windows.replace(old);
+            drop(self.windows.replace(old));
+            // 回滚后下次重建会复用失败的代次，先清除临时窗口留下的操作。
+            QUEUE.with_borrow_mut(|queue| {
+                queue.retain(|a| match a {
+                    Action::Fence(_, FenceEvent::DeviceLost) => true,
+                    Action::Fence(g, _) => *g != self.generation,
+                    _ => true,
+                });
+            });
             self.generation = generation;
+            self.desktop = desktop;
             self.config = before;
             self.dirs = dirs;
-            self.sync_watcher();
             return Err(e);
         }
+        self.sync_watcher(true);
         drop(old);
         self.search = None;
         self.undo.push((before, self.revision));
@@ -759,9 +803,7 @@ impl App {
                     win.update_item(path, &item.name, icon);
                 }
             }
-            if let Some(search) = self.search.as_mut() {
-                search.refresh(&self.config, &self.windows.borrow())?;
-            }
+            self.refresh_search();
         }
         Ok(())
     }
@@ -1051,8 +1093,7 @@ impl App {
                 let i = id - n;
                 if path.parent() == Some(&self.dirs[i]) {
                     self.dirs[i] = path;
-                    self.sync_watcher();
-                    self.portal(i)?;
+                    self.refresh_portal(i)?;
                 }
             }
             OpenPortalFolder(id) => {
@@ -1063,18 +1104,16 @@ impl App {
             GoRoot(id) => {
                 let i = id - n;
                 self.dirs[i] = PathBuf::from(&self.config.portals[i].dir);
-                self.sync_watcher();
-                self.portal(i)?;
+                self.refresh_portal(i)?;
             }
             GoUp(id) => {
                 let i = id - n;
                 if self.dirs[i] != Path::new(&self.config.portals[i].dir) {
                     self.dirs[i].pop();
-                    self.sync_watcher();
-                    self.portal(i)?;
+                    self.refresh_portal(i)?;
                 }
             }
-            Refresh(id) if id >= n => self.portal(id - n)?,
+            Refresh(id) if id >= n => self.refresh_portal(id - n)?,
             Refresh(_) => self.refresh()?,
             ThemeChanged(_) => {
                 let s = &self.config.settings;
@@ -1085,12 +1124,9 @@ impl App {
         }
         Ok(())
     }
-    fn save_usage_and_refresh(&mut self) -> io::Result<()> {
+    fn save_usage_and_refresh(&mut self) {
         self.save();
-        if let Some(search) = self.search.as_mut() {
-            search.refresh(&self.config, &self.windows.borrow())?;
-        }
-        Ok(())
+        self.refresh_search();
     }
 
     fn launch(&mut self, p: PathBuf, open: fn(&Path) -> bool) {
@@ -1275,7 +1311,7 @@ impl App {
                 self.undo.push((self.config.clone(), self.revision));
                 self.revision.clears += 1;
                 self.config.usage.clear();
-                self.save_usage_and_refresh()?;
+                self.save_usage_and_refresh();
             }
             tray::FOLD_ALL | tray::EXPAND_ALL => {
                 let rolled_up = cmd == tray::FOLD_ALL;
@@ -1438,10 +1474,8 @@ impl App {
         ) {
             self.apply_settings();
             self.save();
-            if matches!(cmd,50..=52|60..=63)
-                && let Some(search) = self.search.as_mut()
-            {
-                search.refresh(&self.config, &self.windows.borrow())?;
+            if matches!(cmd,20..=22|50..=52|60..=63) {
+                self.refresh_search();
             }
         }
         Ok(true)
@@ -1492,12 +1526,7 @@ impl App {
                 self.watcher = None;
                 queue(Action::DesktopChanged);
             }
-            Action::DesktopChanged => {
-                self.refresh()?;
-                if let Some(search) = self.search.as_mut() {
-                    search.refresh(&self.config, &self.windows.borrow())?;
-                }
-            }
+            Action::DesktopChanged => self.refresh()?,
             Action::History(redo) => self.history(redo)?,
             Action::Menu => return self.menu(),
             Action::Quit => return Ok(false),
@@ -1512,7 +1541,10 @@ impl App {
             }
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
             Action::ToggleHotkey | Action::Toggle => self.toggle_quick_hide(),
-            Action::Theme => self.theme(),
+            Action::Theme => {
+                self.theme();
+                self.refresh_search();
+            }
             Action::Restart => {
                 tray::update(self.hwnd, self.hidden);
                 if self.flag.is_file() {
