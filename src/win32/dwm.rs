@@ -19,19 +19,30 @@ pub fn apply_window_theme(hwnd: HWND, is_dark: bool) {
     let _ = set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
 }
 
-pub fn apply_window_material(
+pub fn apply_border(
     hwnd: HWND,
-    backdrop: BackdropStyle,
     palette: &super::theme::FluentPalette,
+    focus_color: Option<super::theme::ColorRgba>,
 ) {
-    let is_dark = palette.is_dark;
-    apply_window_theme(hwnd, is_dark);
     let border = if palette.high_contrast {
         palette.border.to_colorref_bgr()
+    } else if let Some(color) = focus_color {
+        color.to_colorref_bgr()
     } else {
         DWMWA_COLOR_DEFAULT
     };
     let _ = set(hwnd, DWMWA_BORDER_COLOR, border);
+}
+
+pub fn apply_window_material(
+    hwnd: HWND,
+    backdrop: BackdropStyle,
+    palette: &super::theme::FluentPalette,
+    focus_color: Option<super::theme::ColorRgba>,
+) {
+    let is_dark = palette.is_dark;
+    apply_window_theme(hwnd, is_dark);
+    apply_border(hwnd, palette, focus_color);
     if palette.high_contrast {
         // 同时撤销旧版系统可能残留的 Acrylic 和玻璃边距。
         if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0 as u32).is_err() {

@@ -51,6 +51,10 @@ pub fn clear_history() -> &'static str {
     t("清空常用记录", "Clear Frequent History")
 }
 
+pub fn no_matching_items() -> &'static str {
+    t("未找到匹配项", "No matching items")
+}
+
 pub fn quick_search_hint() -> &'static str {
     t(
         "常用和最近使用 · 搜索名称、分组、拼音或扩展名",

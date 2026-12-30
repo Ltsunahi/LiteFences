@@ -341,12 +341,20 @@ impl FenceSurface {
     pub(super) fn render_search(
         &mut self,
         rows: &[&super::quick_search::SearchRow],
+        no_matches: bool,
         selected: usize,
         d: f32,
         p: &FluentPalette,
         loader: &IconLoader,
     ) -> Result<()> {
-        let label = self.font(15. * d, FontStyle::Normal)?;
+        let label = self.font(
+            15. * d,
+            if no_matches {
+                FontStyle::Hint
+            } else {
+                FontStyle::Normal
+            },
+        )?;
         let badge = self.font(12. * d, FontStyle::Title)?;
         for row in rows {
             self.cache_icon(&row.path, &mut |path| {
@@ -405,11 +413,12 @@ impl FenceSurface {
                 1.6 * d,
                 None,
             );
-            if rows.is_empty() {
+            if no_matches {
+                let [left, top, right, bottom] = super::quick_search::row_bounds(0, w, d);
                 text(
-                    t("没有匹配项", "No matches"),
+                    crate::model::i18n::no_matching_items(),
                     &label,
-                    rect(24. * d, 62. * d, w, h),
+                    rect(left, top, right, bottom),
                     p.text_secondary,
                 );
             }

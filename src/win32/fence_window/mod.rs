@@ -161,6 +161,7 @@ struct State {
     spec: FenceSpec,
     expanded_height: i32,
     dpi: u32,
+    focused: bool,
     palette: FluentPalette,
     layout: FenceLayout,
     scroll_y: i32,
@@ -181,6 +182,11 @@ struct State {
     animation: Option<Animation>,
 }
 impl State {
+    fn focus_color(&self) -> Option<ColorRgba> {
+        self.focused
+            .then_some(self.spec.accent_override.unwrap_or(self.palette.accent))
+    }
+
     fn title(&self) -> &str {
         if self.spec.is_default && self.spec.title == "其它" {
             t("其它", "Other")
@@ -371,6 +377,7 @@ impl FenceWindow {
             }
         };
         let mut state = State {
+            focused: false,
             palette: spec.palette(),
             spec,
             expanded_height,
@@ -603,11 +610,15 @@ impl FenceWindow {
         s.spec.items = spec.items;
         s.spec.can_go_up = spec.can_go_up;
         s.back_button_hovered &= spec.can_go_up;
+        let update_border = s.focused && s.spec.accent_override != spec.accent_override;
         s.spec.accent_override = spec.accent_override;
         s.spec.is_default = spec.is_default;
         s.hovered_tile = None;
         s.layout();
         drop(s);
+        if update_border {
+            self.inner.sync_border();
+        }
         self.inner.hide_tooltip();
         if let Ok(mut surface) = self.inner.surface.try_borrow_mut()
             && let Some(surface) = surface.as_mut()
@@ -652,6 +663,7 @@ impl FenceWindow {
         s.spec.opacity_override = opacity;
         s.apply_theme();
         drop(s);
+        self.inner.sync_border();
         self.inner.invalidate();
     }
     pub(crate) fn fit_to_content(&self) -> Result<FenceBounds> {
@@ -728,15 +740,22 @@ impl Runtime {
             tip.hide();
         }
     }
+    fn sync_border(&self) {
+        let s = self.state.borrow();
+        let (palette, focus_color) = (s.palette, s.focus_color());
+        drop(s);
+        dwm::apply_border(self.hwnd, &palette, focus_color);
+    }
     fn material(&self) {
-        let (style, palette) = {
+        let (style, palette, focus_color) = {
             let s = self.state.borrow();
             (
                 s.spec.backdrop_override.unwrap_or(s.spec.settings.backdrop),
                 s.palette,
+                s.focus_color(),
             )
         };
-        dwm::apply_window_material(self.hwnd, style, &palette);
+        dwm::apply_window_material(self.hwnd, style, &palette, focus_color);
         let dark = palette.is_dark;
         if let Some(tip) = &self.tooltip {
             tip.apply_theme(dark);
@@ -1629,6 +1648,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     match msg {
         // 分组由应用统一管理，Alt+F4 不能单独销毁仍在使用的句柄。
         WM_CLOSE => {}
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            rt.state.borrow_mut().focused = msg == WM_SETFOCUS;
+            rt.sync_border();
+        }
         WM_DESTROY => {
             rt.alive.set(false);
             // SAFETY: 这些编号仅用于本窗口，无需借用可能正被回调使用的状态。

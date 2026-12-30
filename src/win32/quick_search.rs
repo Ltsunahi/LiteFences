@@ -73,6 +73,7 @@ pub struct QuickSearch {
     scale: f32,
     entries: Vec<SearchRow>,
     matches: Vec<usize>,
+    no_matches: bool,
     selected: usize,
 }
 
@@ -249,6 +250,7 @@ impl QuickSearch {
             scale,
             entries: vec![],
             matches: vec![],
+            no_matches: false,
             selected: 0,
         };
         search.refresh(config, fences)?;
@@ -272,6 +274,7 @@ impl QuickSearch {
             NativeWindow(self.window.hwnd),
             config.settings.backdrop,
             &self.palette,
+            None,
         );
         COLORS.set((
             self.palette.text_primary.to_colorref_bgr(),
@@ -337,6 +340,7 @@ impl QuickSearch {
             &query,
             self.entries.iter().map(|entry| (&entry.key, entry.usage)),
         );
+        self.no_matches = !query.trim().is_empty() && self.matches.is_empty();
         self.selected = previous
             .and_then(|path| {
                 self.matches
@@ -345,7 +349,8 @@ impl QuickSearch {
             })
             .unwrap_or(0);
         let width = (600. * self.scale).round() as i32;
-        let height = ((70. + 48. * self.matches.len().max(1) as f32) * self.scale).round() as i32;
+        let rows = self.matches.len() + usize::from(self.no_matches);
+        let height = ((70. + 48. * rows as f32) * self.scale).round() as i32;
         // SAFETY: 搜索栏位置不动，列表高度随结果数量变化，不抢焦点。
         if unsafe {
             SetWindowPos(
@@ -380,6 +385,7 @@ impl QuickSearch {
         let rows: Vec<_> = self.matches.iter().map(|&i| &self.entries[i]).collect();
         surface.render_search(
             &rows,
+            self.no_matches,
             self.selected,
             self.scale,
             &self.palette,
