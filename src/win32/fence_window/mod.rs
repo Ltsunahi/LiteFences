@@ -71,6 +71,7 @@ impl FenceSpec {
 }
 #[derive(Debug)]
 pub enum FenceEvent {
+    FitToContent(usize),
     SetBackdrop(usize, Option<BackdropStyle>),
     SetOpacity(usize, Option<f32>),
     DeviceLost,
@@ -626,6 +627,33 @@ impl FenceWindow {
         drop(s);
         self.inner.invalidate();
     }
+    pub(crate) fn fit_to_content(&self) -> Result<FenceBounds> {
+        // SAFETY: 在窗口所属线程查询当前窗口所在的显示器。
+        let monitor = unsafe { MonitorFromWindow(self.hwnd(), MONITOR_DEFAULTTONEAREST) };
+        let (area, _) =
+            desktop_host::monitor_area(monitor).ok_or_else(windows::core::Error::from_thread)?;
+        let s = self.inner.state.borrow();
+        let bounds = fit_bounds_to_items(
+            s.spec.bounds,
+            s.spec.items.len(),
+            area,
+            s.dpi,
+            Density::from_str_lossy(&s.spec.settings.density),
+        );
+        // 定位会同步触发 WM_SIZE，先释放状态借用，再统一结束折叠动画。
+        drop(s);
+        position(self.hwnd(), bounds)?;
+        let mut s = self.inner.state.borrow_mut();
+        s.animation = None;
+        s.spec.rolled_up = false;
+        s.hover_unrolled = false;
+        s.expanded_height = bounds.height;
+        s.layout();
+        drop(s);
+        self.inner.hover(false);
+        self.inner.invalidate();
+        Ok(bounds)
+    }
     pub fn set_rolled_up(&self, rolled_up: bool) {
         self.inner.set_rolled_up(rolled_up);
     }
@@ -1166,16 +1194,22 @@ impl Runtime {
         if s.scrubbing || s.marquee.is_some() || s.press.is_some() || s.drag.is_some() {
             return false;
         }
-        let direction = match key {
-            VK_LEFT => Some((-1, 0)),
-            VK_RIGHT => Some((1, 0)),
-            VK_UP => Some((0, -1)),
-            VK_DOWN => Some((0, 1)),
+        let current = s.selected_tiles.last().copied();
+        let arrow = |dx, dy| move_selection(&s.layout, current, dx, dy);
+        let jump = |kind| jump_selection(&s.layout, current, kind);
+        let navigation = match key {
+            VK_LEFT => Some(arrow(-1, 0)),
+            VK_RIGHT => Some(arrow(1, 0)),
+            VK_UP => Some(arrow(0, -1)),
+            VK_DOWN => Some(arrow(0, 1)),
+            VK_HOME => Some(jump(SelectionJump::First)),
+            VK_END => Some(jump(SelectionJump::Last)),
+            VK_PRIOR => Some(jump(SelectionJump::PageUp)),
+            VK_NEXT => Some(jump(SelectionJump::PageDown)),
             _ => None,
         };
-        let current = s.selected_tiles.last().copied();
-        if let Some((dx, dy)) = direction {
-            if let Some(i) = move_selection(&s.layout, current, dx, dy) {
+        if let Some(target) = navigation {
+            if let Some(i) = target {
                 s.typeahead.clear();
                 s.select_visible(i);
                 self.invalidate();

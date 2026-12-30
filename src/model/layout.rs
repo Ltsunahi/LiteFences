@@ -145,6 +145,45 @@ fn tile_columns(width: i32, gap: i32, dpi: u32, density: Density) -> usize {
     ((width - gap) / (pixels(82. * density.scale(), dpi) + gap)).max(1) as usize
 }
 
+fn content_height_limit(area: RectI, dpi: u32) -> i32 {
+    ((area.height as f64 * 0.62).round() as i32).max(pixels(180., dpi))
+}
+
+fn content_height(width: i32, count: usize, dpi: u32, density: Density, limit: i32) -> i32 {
+    let (gap, tile_height) = tile_metrics(width, dpi, density);
+    let columns = tile_columns(width, gap, dpi, density);
+    let stride = tile_height + gap;
+    let rows = count.div_ceil(columns).min((limit / stride + 1) as usize) as i32;
+    (pixels(36., dpi) + gap + rows * stride)
+        .max(pixels(180., dpi))
+        .min(limit)
+}
+
+/// 保持当前窗口宽度，按无滚动条时的网格计算展开高度。
+pub fn fit_bounds_to_items(
+    current: FenceBounds,
+    item_count: usize,
+    work_area: RectI,
+    dpi: u32,
+    density: Density,
+) -> FenceBounds {
+    let min_width = pixels(144., dpi);
+    let min_height = pixels(180., dpi);
+    let width = current.width.max(min_width).min(work_area.width.max(0));
+    let cap = content_height_limit(work_area, dpi);
+    let height = content_height(width, item_count, dpi, density, cap);
+    clamp_bounds(
+        FenceBounds {
+            width,
+            height,
+            ..current
+        },
+        work_area,
+        min_width,
+        min_height,
+    )
+}
+
 /// 按实际网格逐列排放。优先保留完整行，列宽不足时再限制每列的窗口高度。
 pub fn auto_place_fences_sized(
     item_counts: &[usize],
@@ -159,20 +198,15 @@ pub fn auto_place_fences_sized(
     let px = |v| pixels(v, dpi);
     let gap = px(16.).min(area.width / 4).min(area.height / 4);
     let available = area.height - 2 * gap;
-    let cap = (area.height as f64 * 0.62).round() as i32;
-    let cap = cap.max(px(180.)).min(available);
+    let cap = content_height_limit(area, dpi).min(available);
     let max_cols = ((area.width - gap) / (px(144.) + gap)).max(1) as usize;
     let mut width = px(352.).min(area.width - 2 * gap);
     let mut limit = cap;
     loop {
-        let (inset, tile_h) = tile_metrics(width, dpi, density);
-        let cols = tile_columns(width, inset, dpi, density);
-        let stride = tile_h + inset;
         let mut cards = Vec::with_capacity(item_counts.len());
         let (mut x, mut y) = (gap, gap);
         for &count in item_counts {
-            let rows = count.div_ceil(cols).min((limit / stride + 1) as usize) as i32;
-            let height = (px(36.) + inset + rows * stride).max(px(180.)).min(limit);
+            let height = content_height(width, count, dpi, density, limit);
             if y + height > area.height - gap {
                 x += width + gap;
                 y = gap;
@@ -512,6 +546,43 @@ pub fn select_range(anchor: usize, target: usize, len: usize) -> Vec<usize> {
     (anchor.min(target)..end).collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionJump {
+    First,
+    Last,
+    PageUp,
+    PageDown,
+}
+
+pub fn jump_selection(
+    layout: &FenceLayout,
+    current: Option<usize>,
+    kind: SelectionJump,
+) -> Option<usize> {
+    let first = layout.tiles.first()?;
+    let last = layout.tiles.len() - 1;
+    match kind {
+        SelectionJump::First => Some(0),
+        SelectionJump::Last => Some(last),
+        SelectionJump::PageUp | SelectionJump::PageDown => {
+            let index = current.unwrap_or(0).min(last);
+            let columns = layout.tiles.iter().take_while(|r| r.y == first.y).count();
+            // 用行距计算整页容量，避免滚动到半行时步长变化。
+            let stride = layout
+                .tiles
+                .get(columns)
+                .map_or(first.height, |r| r.y - first.y);
+            let rows = (layout.viewport.height / stride.max(1)).max(1) as usize;
+            let step = rows.saturating_mul(columns);
+            Some(if kind == SelectionJump::PageUp {
+                index.saturating_sub(step)
+            } else {
+                index.saturating_add(step).min(last)
+            })
+        }
+    }
+}
+
 pub fn move_selection(
     layout: &FenceLayout,
     current: Option<usize>,
@@ -536,6 +607,106 @@ pub fn move_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn jump_selection_tracks_page_size_and_clamps() {
+        use SelectionJump::*;
+        let grid = compute_fence_layout(300, 230, 96, Density::Normal, 17, 37, false);
+        assert_eq!(jump_selection(&grid, Some(8), First), Some(0));
+        assert_eq!(jump_selection(&grid, None, Last), Some(16));
+        assert_eq!(jump_selection(&grid, Some(1), PageDown), Some(7));
+        assert_eq!(jump_selection(&grid, Some(7), PageUp), Some(1));
+        assert_eq!(jump_selection(&grid, Some(3), PageUp), Some(0));
+        assert_eq!(jump_selection(&grid, Some(13), PageDown), Some(16));
+        let short = compute_fence_layout(300, 60, 96, Density::Normal, 17, 0, false);
+        assert_eq!(jump_selection(&short, None, PageDown), Some(3));
+        for kind in [First, Last, PageUp, PageDown] {
+            assert_eq!(jump_selection(&FenceLayout::default(), None, kind), None);
+        }
+    }
+
+    #[test]
+    fn fit_bounds_to_items_matches_grid_at_different_scales() {
+        let area = RectI {
+            x: -1600,
+            y: 0,
+            width: 1600,
+            height: 1200,
+        };
+        let current = FenceBounds {
+            x: -900,
+            y: 50,
+            width: 450,
+            height: 100,
+        };
+        for (dpi, density) in [
+            (96, Density::Normal),
+            (144, Density::Large),
+            (120, Density::Compact),
+        ] {
+            let b = fit_bounds_to_items(current, 7, area, dpi, density);
+            assert_eq!(
+                b,
+                FenceBounds {
+                    height: b.height,
+                    ..current
+                }
+            );
+            let grid = compute_fence_layout(b.width, b.height, dpi, density, 7, 0, false);
+            assert_eq!(grid.max_scroll, 0);
+            assert_eq!(
+                grid.tiles.last().unwrap().bottom() + pixels(6., dpi),
+                b.height
+            );
+        }
+    }
+
+    #[test]
+    fn fit_bounds_to_items_limits_size_and_position() {
+        let area = RectI {
+            x: -800,
+            y: 10,
+            width: 800,
+            height: 1000,
+        };
+        let current = FenceBounds {
+            x: 0,
+            y: 999,
+            width: 1,
+            height: 500,
+        };
+        assert_eq!(
+            fit_bounds_to_items(current, 0, area, 96, Density::Normal),
+            FenceBounds {
+                x: -144,
+                y: 830,
+                width: 144,
+                height: 180
+            }
+        );
+        let large = FenceBounds {
+            width: 900,
+            ..current
+        };
+        assert_eq!(
+            fit_bounds_to_items(large, usize::MAX, area, 96, Density::Normal),
+            FenceBounds {
+                x: -800,
+                y: 390,
+                width: 800,
+                height: 620
+            }
+        );
+        let tiny = RectI {
+            width: 80,
+            height: 90,
+            ..area
+        };
+        assert_eq!(
+            RectI::from(fit_bounds_to_items(current, 1, tiny, 144, Density::Large)),
+            tiny
+        );
+    }
+
     #[test]
     fn dpi_scaling_rounds_and_preserves_expanded_height() {
         let height = scale_for_dpi(320, 96, 144);

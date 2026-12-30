@@ -37,6 +37,7 @@ impl Runtime {
             HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
             _ => None,
         };
+        let can_fit = !s.spec.settings.locked;
         let can_prune = item.is_none() && !portal && s.spec.items.iter().any(|i| i.is_offline);
         let can_go_up = portal && s.spec.can_go_up;
         let rules = !portal && !s.spec.is_default;
@@ -143,6 +144,10 @@ impl Runtime {
                 }
             }
             if item.is_none() {
+                if can_fit {
+                    let fit = to_wide(i18n::fit_to_content());
+                    let _ = AppendMenuW(menu, MF_STRING, 17, windows::core::PCWSTR(fit.as_ptr()));
+                }
                 if portal {
                     let open = to_wide(i18n::open_portal_folder());
                     let _ = AppendMenuW(menu, MF_STRING, 7, windows::core::PCWSTR(open.as_ptr()));
@@ -298,6 +303,7 @@ impl Runtime {
             match cmd {
                 1 => self.toggle(),
                 2 => (self.emit)(FenceEvent::Rename(id)),
+                17 if can_fit => (self.emit)(FenceEvent::FitToContent(id)),
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),
