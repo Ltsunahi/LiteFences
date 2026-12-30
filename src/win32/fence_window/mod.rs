@@ -74,6 +74,11 @@ pub enum FenceEvent {
     SetBackdrop(usize, Option<BackdropStyle>),
     SetOpacity(usize, Option<f32>),
     DeviceLost,
+    FocusSibling {
+        id: usize,
+        reverse: bool,
+    },
+    PruneOffline(usize),
     ReorderItems {
         id: usize,
         paths: Vec<String>,
@@ -448,6 +453,35 @@ impl FenceWindow {
     }
     pub fn hwnd(&self) -> HWND {
         self.inner.hwnd
+    }
+    pub(crate) fn offline_paths(&self) -> Vec<String> {
+        self.inner
+            .state
+            .borrow()
+            .spec
+            .items
+            .iter()
+            .filter(|item| item.is_offline)
+            .map(|item| item.path.to_string_lossy().into_owned())
+            .collect()
+    }
+    pub(crate) fn focus(&self) {
+        // SAFETY: 本线程持有目标窗口，调用时未借用窗口内部状态。
+        unsafe {
+            let _ = SetFocus(Some(self.hwnd()));
+        }
+        let mut s = self.inner.state.borrow_mut();
+        if s.selected_tiles.is_empty() && !s.spec.items.is_empty() {
+            if s.layout.tiles.is_empty() {
+                // 折叠时没有图块坐标，保留选择供展开后使用。
+                s.selected_tiles.push(0);
+                s.selection_anchor = Some(0);
+            } else {
+                s.select_visible(0);
+            }
+            drop(s);
+            self.inner.invalidate();
+        }
     }
     pub(crate) fn item_count(&self) -> usize {
         self.inner.state.borrow().spec.items.len()
@@ -1161,6 +1195,7 @@ impl Runtime {
                 .collect()
         };
         let event = match key {
+            VK_TAB => FenceEvent::FocusSibling { id, reverse: shift },
             VK_A if ctrl => {
                 s.selected_tiles = (0..s.spec.items.len()).collect();
                 self.invalidate();

@@ -148,6 +148,40 @@ pub fn attach(c: &mut Config, id: usize, path: String) {
     c.groups[id].paths.push(path);
 }
 
+/// 按窗口报告的失效路径清理，包括由规则归组、没有手动分配记录的项目。
+/// 同一路径在多个配置列表中只计一次。
+pub fn prune_paths_from_group(
+    config: &mut Config,
+    group_idx: usize,
+    offline_paths: &[String],
+) -> usize {
+    if group_idx >= config.groups.len() || offline_paths.is_empty() {
+        return 0;
+    }
+    let mut offline: HashSet<_> = offline_paths.iter().map(|p| key(p)).collect();
+    for (idx, group) in config.groups.iter().enumerate() {
+        if idx != group_idx {
+            for path in &group.paths {
+                offline.remove(&key(path));
+            }
+        }
+    }
+    let mut removed = HashSet::new();
+    let mut keep = |path: &str| {
+        let k = key(path);
+        if offline.contains(&k) {
+            removed.insert(k);
+            false
+        } else {
+            true
+        }
+    };
+    config.custom.retain(|p| keep(p));
+    config.items.retain(|item| keep(&item.path));
+    config.groups[group_idx].paths.retain(|p| keep(p));
+    removed.len()
+}
+
 pub fn remove(c: &mut Config, path: &str, desktop: bool) {
     let k = key(path);
     c.items.retain(|i| key(&i.path) != k);
@@ -355,6 +389,30 @@ mod tests {
     fn order(c: &Config) -> Vec<&str> {
         c.items.iter().map(|e| e.icon.as_deref().unwrap()).collect()
     }
+    #[test]
+    fn prune_offline_counts_distinct_paths_and_preserves_other_groups() {
+        let mut c = sample();
+        attach(&mut c, 0, "C:/Lost".into());
+        c.items[0].path = "c:/lost".into();
+        c.custom.extend(["a.c".into(), "x".into(), "b.b".into()]);
+        let offline = [r"c:\LOST", "C:/lost", "a.c", "missing", "x"].map(String::from);
+        assert_eq!(prune_paths_from_group(&mut c, 0, &offline), 2);
+        assert_eq!(c.custom, ["x", "b.b"]);
+        assert_eq!(order(&c), ["x", "b.b"]);
+        assert!(c.groups[0].paths.is_empty());
+        assert_eq!(c.groups[1].paths, ["X"]);
+        assert_eq!(prune_paths_from_group(&mut c, 0, &offline), 0);
+    }
+
+    #[test]
+    fn prune_offline_ignores_invalid_group_and_empty_input() {
+        let mut c = sample();
+        let before = c.clone();
+        assert_eq!(prune_paths_from_group(&mut c, 2, &["z.a".into()]), 0);
+        assert_eq!(prune_paths_from_group(&mut c, 0, &[]), 0);
+        assert_eq!(c, before);
+    }
+
     #[test]
     fn set_item_name_normalizes_and_skips_noops() {
         let mut c = sample();

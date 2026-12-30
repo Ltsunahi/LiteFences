@@ -59,9 +59,6 @@ pub fn log(message: &str) {
         let _ = writeln!(f, "{message}");
     }
 }
-pub(crate) fn search_result(path: PathBuf, reveal: bool) {
-    queue(Action::Result(path, reveal));
-}
 const SAVE_ICONS: usize = 1;
 const RETRY_DEVICE: usize = 2;
 const DEVICE_REFRESH: usize = 3;
@@ -73,7 +70,7 @@ enum Action {
     SearchHotkey,
     ToggleHotkey,
     Search,
-    Result(PathBuf, bool),
+    SearchEvent(FenceEvent),
     Resume,
     DevicesChanged,
     DesktopChanged,
@@ -844,6 +841,27 @@ impl App {
         let n = self.config.groups.len();
         match event {
             DeviceLost => self.device_lost = true,
+            FocusSibling { id, reverse } => {
+                let windows = self.windows.borrow();
+                let len = windows.len();
+                for step in 1..len {
+                    let offset = if reverse { len - step } else { step };
+                    let target = &windows[(id + offset) % len];
+                    // SAFETY: 窗口列表在本线程持有有效句柄。
+                    if unsafe { IsWindowVisible(target.hwnd().0) } != 0 {
+                        target.focus();
+                        break;
+                    }
+                }
+            }
+            PruneOffline(id) => {
+                if id < n {
+                    let paths = self.windows.borrow()[id].offline_paths();
+                    self.edit(|c| {
+                        groups::prune_paths_from_group(c, id, &paths);
+                    })?;
+                }
+            }
             ReorderItems {
                 id,
                 paths,
@@ -1522,15 +1540,12 @@ impl App {
                 self.search = Some(QuickSearch::show(
                     self.shared.clone(),
                     self.icon_loader(),
-                    self.emitter(),
+                    Rc::new(|event| queue(Action::SearchEvent(event))),
                     &self.config,
                     &self.windows.borrow(),
                 )?);
             }
-            Action::Result(path, true) => {
-                shell::reveal_in_explorer(&path);
-            }
-            Action::Result(path, false) => self.launch(path, shell::open_item),
+            Action::SearchEvent(event) => self.event(event)?,
             Action::DisplayChanged => {
                 let monitors = host::enumerate_monitor_work_areas();
                 let new_key = topology_key(&monitors);

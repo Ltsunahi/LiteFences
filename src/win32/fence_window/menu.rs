@@ -37,6 +37,7 @@ impl Runtime {
             HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
             _ => None,
         };
+        let can_prune = item.is_none() && !portal && s.spec.items.iter().any(|i| i.is_offline);
         let can_go_up = portal && s.spec.can_go_up;
         let rules = !portal && !s.spec.is_default;
         let opacity = s.spec.opacity_override;
@@ -148,6 +149,10 @@ impl Runtime {
                 } else {
                     let add = to_wide(i18n::add_files());
                     let _ = AppendMenuW(menu, MF_STRING, 8, windows::core::PCWSTR(add.as_ptr()));
+                }
+                if can_prune {
+                    let prune = to_wide(i18n::prune_offline());
+                    let _ = AppendMenuW(menu, MF_STRING, 9, windows::core::PCWSTR(prune.as_ptr()));
                 }
                 if can_go_up {
                     let root = to_wide(t("回到入口根目录", "Back to Portal Root"));
@@ -296,6 +301,7 @@ impl Runtime {
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),
+                9 if can_prune => (self.emit)(FenceEvent::PruneOffline(id)),
                 8 if !portal => (self.emit)(FenceEvent::AddFiles(id)),
                 7 if portal => (self.emit)(FenceEvent::OpenPortalFolder(id)),
                 6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),

@@ -20,7 +20,7 @@ use std::{
     ptr::{null, null_mut},
     rc::Rc,
 };
-use windows::Win32::Foundation::HWND as NativeWindow;
+use windows::Win32::{Foundation::HWND as NativeWindow, UI::Controls::EM_GETSEL};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -413,6 +413,19 @@ impl QuickSearch {
             active
         }
     }
+    fn has_selection(&self) -> bool {
+        let (mut start, mut end) = (0u32, 0u32);
+        // SAFETY: 同线程 EDIT 同步写入两个有效的 DWORD，避免长文本位置被截断。
+        unsafe {
+            SendMessageW(
+                self.edit,
+                EM_GETSEL,
+                (&raw mut start) as usize,
+                (&raw mut end) as isize,
+            );
+        }
+        start != end
+    }
     pub fn handle(&mut self, msg: &MSG) -> io::Result<bool> {
         if msg.hwnd == self.window.hwnd {
             match msg.message {
@@ -427,11 +440,14 @@ impl QuickSearch {
                     }) {
                         if msg.message == WM_LBUTTONUP {
                             self.selected = index;
-                            self.accept(
-                                msg.wParam
-                                    & windows::Win32::System::SystemServices::MK_CONTROL.0 as usize
-                                    != 0,
-                            );
+                            let ctrl = msg.wParam
+                                & windows::Win32::System::SystemServices::MK_CONTROL.0 as usize
+                                != 0;
+                            self.accept(if ctrl {
+                                FenceEvent::RevealInExplorer
+                            } else {
+                                FenceEvent::OpenItem
+                            });
                         } else if self.selected != index {
                             self.selected = index;
                             self.draw()?;
@@ -445,6 +461,13 @@ impl QuickSearch {
             if self.composing() {
                 return Ok(false);
             }
+            // SAFETY: 读取本线程消息对应的修饰键状态。
+            let (ctrl, shift) = unsafe {
+                (
+                    GetKeyState(VK_CONTROL as i32) < 0,
+                    GetKeyState(VK_SHIFT as i32) < 0,
+                )
+            };
             let n = self.matches.len();
             match msg.wParam as u16 {
                 VK_UP | VK_DOWN if n > 0 => {
@@ -457,9 +480,11 @@ impl QuickSearch {
                         % n;
                     self.draw()?;
                 }
-                VK_RETURN => {
-                    // SAFETY: 读取本线程消息对应的修饰键状态。
-                    self.accept(unsafe { GetKeyState(VK_CONTROL as i32) < 0 });
+                VK_RETURN if ctrl && shift => self.accept(FenceEvent::RunAsAdmin),
+                VK_RETURN if ctrl => self.accept(FenceEvent::RevealInExplorer),
+                VK_RETURN => self.accept(FenceEvent::OpenItem),
+                VK_C if ctrl && !shift && n > 0 && !self.has_selection() => {
+                    self.accept(|path| FenceEvent::CopyPaths(vec![path]));
                 }
                 VK_ESCAPE => self.hide(),
                 _ => return Ok(false),
@@ -475,10 +500,10 @@ impl QuickSearch {
             ShowWindow(self.window.hwnd, SW_HIDE);
         }
     }
-    fn accept(&self, reveal: bool) {
+    fn accept(&self, action: fn(PathBuf) -> FenceEvent) {
         if let Some(&i) = self.matches.get(self.selected) {
             self.hide();
-            crate::app::search_result(self.entries[i].path.clone(), reveal);
+            (self.emit)(action(self.entries[i].path.clone()));
         }
     }
 }

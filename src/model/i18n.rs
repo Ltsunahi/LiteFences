@@ -15,6 +15,10 @@ pub fn snap_to_edges() -> &'static str {
     t("吸附边缘与分区", "Snap to Edges")
 }
 
+pub fn prune_offline() -> &'static str {
+    t("清理失效引用", "Remove Unavailable Items")
+}
+
 pub fn add_files() -> &'static str {
     t("添加文件…", "Add Files...")
 }
