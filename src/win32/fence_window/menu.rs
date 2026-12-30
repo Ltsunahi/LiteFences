@@ -4,7 +4,7 @@ use crate::model::{
     i18n::{self, t},
     layout::HitTarget,
 };
-use crate::win32::{theme, to_wide, tray};
+use crate::win32::{desktop_host, theme, to_wide, tray};
 use windows::Win32::{
     Foundation::POINT, Graphics::Gdi::ClientToScreen, UI::WindowsAndMessaging::*,
 };
@@ -38,7 +38,9 @@ impl Runtime {
             _ => None,
         };
         let pinned = s.spec.always_on_top;
-        let can_fit = !s.spec.settings.locked;
+        let unlocked = !s.spec.settings.locked;
+        let can_move =
+            item.is_none() && unlocked && desktop_host::enumerate_monitor_work_areas().len() > 1;
         let can_prune = item.is_none() && !portal && s.spec.items.iter().any(|i| i.is_offline);
         let can_go_up = portal && s.spec.can_go_up;
         let rules = !portal && !s.spec.is_default;
@@ -156,9 +158,13 @@ impl Runtime {
                     18,
                     windows::core::PCWSTR(to_wide(i18n::always_on_top()).as_ptr()),
                 );
-                if can_fit {
+                if unlocked {
                     let fit = to_wide(i18n::fit_to_content());
                     let _ = AppendMenuW(menu, MF_STRING, 17, windows::core::PCWSTR(fit.as_ptr()));
+                }
+                if can_move {
+                    let label = to_wide(i18n::move_to_next_monitor());
+                    let _ = AppendMenuW(menu, MF_STRING, 19, windows::core::PCWSTR(label.as_ptr()));
                 }
                 if portal {
                     let open = to_wide(i18n::open_portal_folder());
@@ -317,7 +323,8 @@ impl Runtime {
                 1 => self.toggle(),
                 2 => (self.emit)(FenceEvent::Rename(id)),
                 18 => (self.emit)(FenceEvent::SetAlwaysOnTop(id, !pinned)),
-                17 if can_fit => (self.emit)(FenceEvent::FitToContent(id)),
+                19 if can_move => (self.emit)(FenceEvent::MoveToNextMonitor(id)),
+                17 if unlocked => (self.emit)(FenceEvent::FitToContent(id)),
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),
                 5 => (self.emit)(FenceEvent::Delete(id)),

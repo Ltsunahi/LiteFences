@@ -269,6 +269,43 @@ pub fn clamp_to_nearest_monitor(
     nearest.map_or(bounds, |&area| clamp_bounds(bounds, area, min_w, min_h))
 }
 
+/// 按工作区比例映射左上角，尺寸只随 DPI 变化。
+pub fn move_bounds_to_monitor(
+    bounds: FenceBounds,
+    from_area: RectI,
+    from_dpi: u32,
+    to_area: RectI,
+    to_dpi: u32,
+) -> FenceBounds {
+    let map = |value: i32, origin: i32, span: i32, target: i32, size: i32| {
+        let ratio = (f64::from(value) - f64::from(origin)) / f64::from(span.max(1));
+        target.saturating_add((ratio * f64::from(size)).round() as i32)
+    };
+    clamp_bounds(
+        FenceBounds {
+            x: map(
+                bounds.x,
+                from_area.x,
+                from_area.width,
+                to_area.x,
+                to_area.width,
+            ),
+            y: map(
+                bounds.y,
+                from_area.y,
+                from_area.height,
+                to_area.y,
+                to_area.height,
+            ),
+            width: scale_for_dpi(bounds.width, from_dpi, to_dpi),
+            height: scale_for_dpi(bounds.height, from_dpi, to_dpi),
+        },
+        to_area,
+        pixels(144., to_dpi),
+        pixels(72., to_dpi),
+    )
+}
+
 pub fn clamp_bounds(mut b: FenceBounds, area: RectI, min_w: i32, min_h: i32) -> FenceBounds {
     b.width = b.width.max(min_w).max(0).min(area.width.max(0));
     b.height = b.height.max(min_h).max(0).min(area.height.max(0));
@@ -837,6 +874,73 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn move_bounds_to_monitor_scales_size_and_maps_offsets() {
+        let target = RectI {
+            x: 100,
+            y: -900,
+            width: 2560,
+            height: 900,
+        };
+        let b = FenceBounds {
+            x: -960,
+            y: 210,
+            width: 301,
+            height: 180,
+        };
+        assert_eq!(
+            move_bounds_to_monitor(b, AREA, 96, target, 144),
+            FenceBounds {
+                x: 740,
+                y: -675,
+                width: 452,
+                height: 270
+            }
+        );
+        let tiny = FenceBounds {
+            width: 50,
+            height: 20,
+            ..b
+        };
+        let moved = move_bounds_to_monitor(tiny, AREA, 96, target, 144);
+        assert_eq!((moved.width, moved.height), (216, 108));
+    }
+
+    #[test]
+    fn move_bounds_to_monitor_left_to_primary() {
+        let primary = RectI { x: 0, y: 0, ..AREA };
+        let b = FenceBounds {
+            x: -1080,
+            y: 110,
+            width: 320,
+            height: 200,
+        };
+        assert_eq!(
+            move_bounds_to_monitor(b, AREA, 96, primary, 96),
+            FenceBounds { x: 200, y: 80, ..b }
+        );
+    }
+
+    #[test]
+    fn move_bounds_to_monitor_clamps_oversized_fence() {
+        let target = RectI {
+            x: 20,
+            y: 40,
+            width: 800,
+            height: 600,
+        };
+        let b = FenceBounds {
+            x: -1200,
+            y: 50,
+            width: 900,
+            height: 640,
+        };
+        assert_eq!(
+            RectI::from(move_bounds_to_monitor(b, AREA, 96, target, 96)),
+            target
+        );
+    }
+
     #[test]
     fn negative_monitor() {
         let primary = RectI {

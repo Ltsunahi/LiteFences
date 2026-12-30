@@ -76,6 +76,7 @@ impl FenceSpec {
 pub enum FenceEvent {
     SetAlwaysOnTop(usize, bool),
     FitToContent(usize),
+    MoveToNextMonitor(usize),
     SetBackdrop(usize, Option<BackdropStyle>),
     SetOpacity(usize, Option<f32>),
     DeviceLost,
@@ -183,6 +184,7 @@ struct State {
     drop_active: bool,
     drag: Option<POINT>,
     drag_origin: FenceBounds,
+    transferring: bool,
     resizing: bool,
     animation: Option<Animation>,
 }
@@ -421,6 +423,7 @@ impl FenceWindow {
             highlighted: false,
             drag: None,
             drag_origin: b,
+            transferring: false,
             resizing: false,
             animation: None,
         };
@@ -701,11 +704,42 @@ impl FenceWindow {
         self.inner.sync_border();
         self.inner.invalidate();
     }
-    pub(crate) fn fit_to_content(&self) -> Result<FenceBounds> {
+    pub(crate) fn current_monitor(&self) -> Result<(RectI, u32)> {
         // SAFETY: 在窗口所属线程查询当前窗口所在的显示器。
         let monitor = unsafe { MonitorFromWindow(self.hwnd(), MONITOR_DEFAULTTONEAREST) };
-        let (area, _) =
-            desktop_host::monitor_area(monitor).ok_or_else(windows::core::Error::from_thread)?;
+        desktop_host::monitor_area(monitor).ok_or_else(windows::core::Error::from_thread)
+    }
+
+    pub(crate) fn persisted_bounds(&self) -> FenceBounds {
+        self.inner.state.borrow().persisted_bounds()
+    }
+
+    pub(crate) fn move_to_monitor(&self, bounds: FenceBounds, dpi: u32) -> Result<bool> {
+        let mut s = self.inner.state.borrow_mut();
+        let rolled_up = s.spec.rolled_up;
+        let mut visible = bounds;
+        if rolled_up {
+            visible.height = scale_for_dpi(36, 96, dpi).min(bounds.height);
+        }
+        // SetWindowPos 会同步发送 DPI 和尺寸消息，定位期间释放借用。
+        s.transferring = true;
+        drop(s);
+        let result = position(self.hwnd(), visible);
+        let mut s = self.inner.state.borrow_mut();
+        s.transferring = false;
+        result?;
+        s.animation = None;
+        s.hover_unrolled = false;
+        s.expanded_height = bounds.height;
+        s.layout();
+        drop(s);
+        self.inner.hover(false);
+        self.inner.invalidate();
+        Ok(rolled_up)
+    }
+
+    pub(crate) fn fit_to_content(&self) -> Result<FenceBounds> {
+        let (area, _) = self.current_monitor()?;
         let s = self.inner.state.borrow();
         let bounds = fit_bounds_to_items(
             s.spec.bounds,
@@ -1771,6 +1805,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             if dpi == 0 {
                 drop(s);
                 return default();
+            }
+            // 菜单移屏已按目标 DPI 算好位置和尺寸，避免建议矩形再次缩放。
+            if s.transferring {
+                s.dpi = dpi;
+                return LRESULT(0);
             }
             s.expanded_height = scale_for_dpi(s.expanded_height, s.dpi, dpi);
             s.dpi = dpi;

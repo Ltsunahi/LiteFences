@@ -9,7 +9,7 @@ use crate::{
         config::*,
         groups,
         icon_cache::IconCache,
-        layout::RectI,
+        layout::{RectI, move_bounds_to_monitor},
         snapshots::{SnapshotStore, apply_snapshot},
         topology::{TopologyStore, topology_key},
         undo::UndoStack,
@@ -1168,6 +1168,32 @@ impl App {
                 bounds,
                 rolled_up,
             } => self.record_geometry(id, bounds, rolled_up),
+            MoveToNextMonitor(id) => {
+                if self.config.settings.locked {
+                    return Ok(());
+                }
+                let monitors = host::enumerate_monitor_work_areas();
+                if monitors.len() < 2 || topology_key(&monitors) != self.topology_key {
+                    // 菜单打开期间显示器组合可能改变，等待显示变更事件恢复布局。
+                    return Ok(());
+                }
+                let windows = self.windows.borrow();
+                let Some(window) = windows.get(id) else {
+                    return Ok(());
+                };
+                let (area, dpi) = window.current_monitor().map_err(io::Error::other)?;
+                let Some(index) = monitors.iter().position(|m| m.0 == area) else {
+                    return Ok(());
+                };
+                let (next, next_dpi) = monitors[(index + 1) % monitors.len()];
+                let bounds =
+                    move_bounds_to_monitor(window.persisted_bounds(), area, dpi, next, next_dpi);
+                let rolled_up = window
+                    .move_to_monitor(bounds, next_dpi)
+                    .map_err(io::Error::other)?;
+                drop(windows);
+                self.record_geometry(id, bounds, rolled_up);
+            }
             FitToContent(id) => {
                 if self.config.settings.locked {
                     return Ok(());

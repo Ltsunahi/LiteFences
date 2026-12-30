@@ -23,6 +23,10 @@ pub fn fit_to_content() -> &'static str {
     t("自适应大小", "Fit Size to Content")
 }
 
+pub fn move_to_next_monitor() -> &'static str {
+    t("移到下一显示器", "Move to Next Monitor")
+}
+
 pub fn prune_offline() -> &'static str {
     t("清理失效引用", "Remove Unavailable Items")
 }
@@ -166,12 +170,14 @@ mod tests {
         let previous = LANGUAGE.load(Ordering::Relaxed);
         set_language("zh");
         let labels = || (double_click_hide(), snap_to_edges(), add_files());
+        let zh_move = move_to_next_monitor();
         let zh_open = open_selected();
         let zh_labels = labels();
         let zh_maintenance = (rebuild_icon_cache(), reset_fence_overrides());
         let zh_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
+        let en_move = move_to_next_monitor();
         let en_open = open_selected();
         let en_labels = labels();
         let en_maintenance = (rebuild_icon_cache(), reset_fence_overrides());
@@ -189,6 +195,10 @@ mod tests {
                 "Snap to Edges",
                 "Add Files..."
             )
+        );
+        assert_eq!(
+            (zh_move, en_move),
+            ("移到下一显示器", "Move to Next Monitor")
         );
         assert_eq!((zh_open, en_open), ("打开所选项", "Open Selected"));
         assert_eq!(zh_maintenance, ("重建图标缓存", "恢复全局外观"));
