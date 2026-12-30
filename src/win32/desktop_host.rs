@@ -71,12 +71,25 @@ pub fn is_foreground_fullscreen() -> bool {
         && rect.bottom >= screen.bottom
 }
 
+pub fn pin_to_topmost(hwnd: HWND) {
+    set_z_order(hwnd, HWND_TOPMOST);
+}
+
+pub fn unpin_from_topmost(hwnd: HWND) {
+    set_z_order(hwnd, HWND_NOTOPMOST);
+    pin_to_desktop_bottom(hwnd);
+}
+
 pub fn pin_to_desktop_bottom(hwnd: HWND) {
+    set_z_order(hwnd, HWND_BOTTOM);
+}
+
+fn set_z_order(hwnd: HWND, after: HWND) {
     // SAFETY: 只调整 Z 序，不激活或改变几何位置。
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            Some(HWND_BOTTOM),
+            Some(after),
             0,
             0,
             0,
@@ -91,7 +104,10 @@ pub fn pin_to_desktop_bottom(hwnd: HWND) {
 pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
     // SAFETY: 消息分发期间由调用方保证 WINDOWPOS 有效。
     if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() } {
-        pos.hwndInsertAfter = HWND_BOTTOM;
+        // 先允许显式取消置顶，随后再沉到底层。
+        if pos.hwndInsertAfter != HWND_NOTOPMOST {
+            pos.hwndInsertAfter = HWND_BOTTOM;
+        }
     }
 }
 

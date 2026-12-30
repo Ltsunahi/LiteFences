@@ -130,6 +130,7 @@ impl App {
                         name: file_name(&dir),
                         sort: "folder".into(),
                         bounds: None,
+                        always_on_top: false,
                         collapsed: false,
                         color: None,
                         opacity: None,

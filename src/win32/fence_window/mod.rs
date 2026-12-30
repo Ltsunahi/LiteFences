@@ -48,6 +48,7 @@ type GroupTargets = Rc<dyn Fn(usize) -> Vec<(usize, String)>>;
 
 pub struct FenceSpec {
     pub is_default: bool,
+    pub always_on_top: bool,
     pub id: usize,
     pub title: String,
     pub is_portal: bool,
@@ -71,6 +72,7 @@ impl FenceSpec {
 }
 #[derive(Debug)]
 pub enum FenceEvent {
+    SetAlwaysOnTop(usize, bool),
     FitToContent(usize),
     SetBackdrop(usize, Option<BackdropStyle>),
     SetOpacity(usize, Option<f32>),
@@ -344,7 +346,6 @@ impl FenceWindow {
                 None,
             )?
         };
-        desktop_host::pin_to_desktop_bottom(hwnd);
         // SAFETY: hwnd 刚创建且仍隐藏。
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         // fit_bounds 已将最小尺寸限制在工作区内，避免在小屏上再次撑大。
@@ -420,6 +421,7 @@ impl FenceWindow {
         let hover = Rc::downgrade(rt);
         let drop = hover.clone();
         WINDOWS.with_borrow_mut(|map| map.insert(hwnd.0 as isize, hover.clone()));
+        rt.restore_z_order();
         rt.material();
         // 入口映射真实目录，不接收会被误认为复制文件的拖放。
         if rt.state.borrow().spec.is_portal {
@@ -542,12 +544,29 @@ impl FenceWindow {
                 );
             }
             if visible {
-                desktop_host::pin_to_desktop_bottom(self.hwnd());
+                self.restore_z_order();
                 self.inner.invalidate();
             }
         }
     }
+    pub fn restore_z_order(&self) {
+        self.inner.restore_z_order();
+    }
+    pub fn set_always_on_top(&self, pinned: bool) {
+        if self.inner.state.borrow().spec.always_on_top == pinned {
+            return;
+        }
+        // SetWindowPos 会同步触发窗口消息，调用前释放状态借用。
+        self.inner.state.borrow_mut().spec.always_on_top = pinned;
+        if pinned {
+            desktop_host::pin_to_topmost(self.hwnd());
+        } else {
+            desktop_host::unpin_from_topmost(self.hwnd());
+        }
+        self.inner.invalidate();
+    }
     pub fn set_items(&self, spec: FenceSpec) {
+        self.set_always_on_top(spec.always_on_top);
         self.inner.end_press();
         let mut s = self.inner.state.borrow_mut();
         if spec.is_portal && s.spec.title != spec.title {
@@ -683,6 +702,13 @@ fn position(hwnd: HWND, b: FenceBounds) -> Result<()> {
     }
 }
 impl Runtime {
+    fn restore_z_order(&self) {
+        if self.state.borrow().spec.always_on_top {
+            desktop_host::pin_to_topmost(self.hwnd);
+        } else {
+            desktop_host::pin_to_desktop_bottom(self.hwnd);
+        }
+    }
     fn invalidate(&self) {
         // SAFETY: 整帧透明重绘，无需擦除背景。
         unsafe {
@@ -754,6 +780,7 @@ impl Runtime {
             .collect();
         let drop_active = s.drop_active || s.highlighted;
         let state = FenceRenderState {
+            always_on_top: s.spec.always_on_top,
             show_header: !s.spec.settings.auto_hide_titles
                 || s.spec.rolled_up
                 || s.fence_hovered
@@ -1604,7 +1631,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         _ if !rt.alive.get() => return default(),
         WM_WINDOWPOSCHANGING => {
             let s = rt.state.borrow();
-            if !s.resizing && s.drag.is_none() {
+            if !s.spec.always_on_top && !s.resizing && s.drag.is_none() {
                 // SAFETY: 当前消息携带可写 WINDOWPOS。
                 unsafe {
                     desktop_host::keep_at_bottom_in_windowposchanging(l);
@@ -1632,7 +1659,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_EXITSIZEMOVE => {
             rt.state.borrow_mut().resizing = false;
             rt.hover(false);
-            desktop_host::pin_to_desktop_bottom(hwnd);
+            rt.restore_z_order();
             rt.persist();
         }
         WM_MOVE => {
@@ -1773,7 +1800,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         let _ = ReleaseCapture();
                     }
                 }
-                desktop_host::pin_to_desktop_bottom(hwnd);
+                rt.restore_z_order();
                 rt.persist();
             }
         }

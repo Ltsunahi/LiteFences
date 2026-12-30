@@ -15,6 +15,10 @@ pub fn snap_to_edges() -> &'static str {
     t("吸附边缘与分区", "Snap to Edges")
 }
 
+pub fn always_on_top() -> &'static str {
+    t("置顶显示", "Always on Top")
+}
+
 pub fn fit_to_content() -> &'static str {
     t("自适应大小", "Fit Size to Content")
 }

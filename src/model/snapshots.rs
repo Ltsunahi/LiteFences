@@ -75,6 +75,7 @@ mod tests {
                 dir: "D:/docs".into(),
                 sort: "name".into(),
                 bounds,
+                always_on_top: false,
                 collapsed: true,
                 color: None,
                 opacity: None,

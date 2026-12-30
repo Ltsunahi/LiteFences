@@ -548,14 +548,25 @@ impl App {
         items: Vec<FenceItem>,
         can_go_up: bool,
     ) -> io::Result<()> {
-        let (color, opacity_override, backdrop_override) =
+        let (color, opacity_override, backdrop_override, always_on_top) =
             if let Some(group) = self.config.groups.get(id) {
-                (&group.color, group.opacity, group.backdrop)
+                (
+                    &group.color,
+                    group.opacity,
+                    group.backdrop,
+                    group.always_on_top,
+                )
             } else {
                 let portal = &self.config.portals[id - self.config.groups.len()];
-                (&portal.color, portal.opacity, portal.backdrop)
+                (
+                    &portal.color,
+                    portal.opacity,
+                    portal.backdrop,
+                    portal.always_on_top,
+                )
             };
         let spec = FenceSpec {
+            always_on_top,
             is_default: groups::fallback_index(&self.config) == Some(id),
             id,
             title,
@@ -1085,6 +1096,21 @@ impl App {
                     self.save();
                 }
             }
+            SetAlwaysOnTop(id, pinned) => {
+                let before = self.config.clone();
+                if id < n {
+                    self.config.groups[id].always_on_top = pinned;
+                } else if let Some(portal) = self.config.portals.get_mut(id - n) {
+                    portal.always_on_top = pinned;
+                }
+                if before != self.config {
+                    self.undo.push((before, self.revision));
+                    if let Some(window) = self.windows.borrow().get(id) {
+                        window.set_always_on_top(pinned);
+                    }
+                    self.save();
+                }
+            }
             SetOpacity(id, opacity) => {
                 let before = self.config.clone();
                 if id < n {
@@ -1334,7 +1360,7 @@ impl App {
     fn pin_visible(&self) {
         if !self.hidden {
             for w in self.windows.borrow().iter() {
-                host::pin_to_desktop_bottom(w.hwnd());
+                w.restore_z_order();
             }
         }
     }

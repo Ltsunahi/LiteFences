@@ -51,6 +51,7 @@ pub fn new_group(name: String) -> GroupEntry {
     GroupEntry {
         fallback: false,
         name,
+        always_on_top: false,
         collapsed: false,
         paths: vec![],
         rules: vec![],

@@ -86,6 +86,7 @@ pub struct FenceRenderState<'a> {
     pub title: &'a str,
     pub accent_override: Option<ColorRgba>,
     pub items: &'a [FenceRenderItem<'a>],
+    pub always_on_top: bool,
     pub show_header: bool,
     pub header_hovered: bool,
     pub locked: bool,
@@ -596,7 +597,19 @@ impl FenceSurface {
                 }
                 let menu = layout.menu_button_rect;
                 let show_lock = state.locked && state.header_hovered && menu.width > 0;
-                let count_right = menu.x as f32 - if show_lock { 18. * d } else { 0. };
+                let mut count_right = menu.x as f32 - if show_lock { 18. * d } else { 0. };
+                if state.always_on_top {
+                    let radius = (3. * d).round();
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: point((count_right - 7. * d).round(), (top / 2.).round()),
+                            radiusX: radius,
+                            radiusY: radius,
+                        },
+                        ink(accent),
+                    );
+                    count_right -= 14. * d;
+                }
                 let split = count_right - 38. * d;
                 if split > x {
                     text(state.title, &title, rect(x, 0., split, top), p.text_primary);

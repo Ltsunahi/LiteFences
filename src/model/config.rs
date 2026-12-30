@@ -124,6 +124,8 @@ pub struct GroupEntry {
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_on_top: bool,
     #[serde(default)]
     pub paths: Vec<String>,
     /// 自动归组规则：扩展名（如 `.pdf`）或名称关键字（如 `会议`）。
@@ -153,6 +155,8 @@ pub struct PortalEntry {
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_on_top: bool,
     /// `folder` / `name` / `time`。
     #[serde(default)]
     pub sort: String,
@@ -285,9 +289,24 @@ pub fn save_to_path(path: &Path, config: &Config) -> io::Result<()> {
     replace(path, &bytes)
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_fences_default_to_unpinned_and_omit_false() {
+        let config = parse_import_bytes(include_bytes!("fixtures/config.json")).unwrap();
+        assert!(!config.groups[0].always_on_top);
+        assert!(!config.portals[0].always_on_top);
+        let json = serde_json::to_value(config).unwrap();
+        for kind in ["groups", "portals"] {
+            assert!(json[kind][0].get("always_on_top").is_none());
+        }
+    }
 
     #[test]
     fn import_039() {

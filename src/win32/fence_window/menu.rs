@@ -37,6 +37,7 @@ impl Runtime {
             HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
             _ => None,
         };
+        let pinned = s.spec.always_on_top;
         let can_fit = !s.spec.settings.locked;
         let can_prune = item.is_none() && !portal && s.spec.items.iter().any(|i| i.is_offline);
         let can_go_up = portal && s.spec.can_go_up;
@@ -144,6 +145,13 @@ impl Runtime {
                 }
             }
             if item.is_none() {
+                let flags = if pinned { MF_CHECKED } else { MF_UNCHECKED };
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING | flags,
+                    18,
+                    windows::core::PCWSTR(to_wide(i18n::always_on_top()).as_ptr()),
+                );
                 if can_fit {
                     let fit = to_wide(i18n::fit_to_content());
                     let _ = AppendMenuW(menu, MF_STRING, 17, windows::core::PCWSTR(fit.as_ptr()));
@@ -303,6 +311,7 @@ impl Runtime {
             match cmd {
                 1 => self.toggle(),
                 2 => (self.emit)(FenceEvent::Rename(id)),
+                18 => (self.emit)(FenceEvent::SetAlwaysOnTop(id, !pinned)),
                 17 if can_fit => (self.emit)(FenceEvent::FitToContent(id)),
                 3 => (self.emit)(FenceEvent::Rules(id)),
                 4 => (self.emit)(FenceEvent::Refresh(id)),

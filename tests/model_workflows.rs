@@ -276,3 +276,76 @@ fn edit_history_snapshot_export_and_cache() -> io::Result<()> {
     check_icon_cache(&imported, &dir.join("icons.bin"))?;
     fs::remove_dir_all(dir)
 }
+
+#[test]
+fn pinned_fences_survive_snapshot_navigation_and_cleanup() -> io::Result<()> {
+    use layout::SelectionJump::{First, Last, PageDown, PageUp};
+    let mut config =
+        config::parse_import_bytes(include_bytes!("../src/model/fixtures/config.json"))?;
+    config.groups[0].always_on_top = true;
+    config.portals[0].always_on_top = true;
+    config.groups[0].collapsed = false;
+    let offline: Vec<_> = (1..COUNT)
+        .map(|i| format!(r"C:\Tools\old{i}.exe"))
+        .collect();
+    for path in &offline {
+        groups::attach(&mut config, 0, path.clone());
+    }
+    let mut restored = config::parse_import_bytes(&serde_json::to_vec(&config)?)?;
+    assert_eq!(restored, config);
+    let mut store = SnapshotStore::default();
+    store.capture("置顶布局".into(), 1, &restored);
+    restored.groups[0].always_on_top = false;
+    restored.portals[0].always_on_top = false;
+    let store: SnapshotStore = serde_json::from_slice(&serde_json::to_vec(&store)?)?;
+    snapshots::apply_snapshot(&mut restored, &store.snapshots[0]);
+    assert_eq!(restored, config);
+
+    let area = RectI {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    };
+    let fit = |bounds, count| layout::fit_bounds_to_items(bounds, count, area, 96, Density::Normal);
+    let count = restored.groups[0].paths.len();
+    let full = fit(
+        config::FenceBounds {
+            width: 420,
+            ..Default::default()
+        },
+        count,
+    );
+    assert_inside(area, full.into());
+    let grid = layout::compute_fence_layout(
+        full.width,
+        full.height,
+        96,
+        Density::Normal,
+        count,
+        0,
+        false,
+    );
+    let jump = |current, kind| layout::jump_selection(&grid, current, kind);
+    let last = jump(None, Last);
+    assert_eq!(last, Some(COUNT - 1));
+    let first = jump(last, First);
+    assert_eq!(first, Some(0));
+    let next = jump(first, PageDown);
+    assert!(first < next && next < last);
+    assert_eq!(jump(next, PageUp), first);
+    assert_eq!(jump(last, PageDown), last);
+
+    assert_eq!(
+        groups::prune_paths_from_group(&mut restored, 0, &offline),
+        COUNT - 1
+    );
+    assert_eq!(restored.groups[0].paths, [r"C:\Tools\a.exe"]);
+    assert_eq!(restored.custom, restored.groups[0].paths);
+    let compact = fit(full, restored.groups[0].paths.len());
+    assert_inside(area, compact.into());
+    assert_eq!(compact.width, full.width);
+    assert!(compact.height < full.height);
+    assert!(restored.groups[0].always_on_top && restored.portals[0].always_on_top);
+    Ok(())
+}
