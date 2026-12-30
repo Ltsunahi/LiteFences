@@ -43,6 +43,10 @@ pub fn clear_snapshots() -> &'static str {
     t("清空快照", "Clear Snapshots")
 }
 
+pub fn apply_group_rules() -> &'static str {
+    t("立即按规则归组", "Apply Auto-Group Rules")
+}
+
 pub fn clear_history() -> &'static str {
     t("清空常用记录", "Clear Frequent History")
 }

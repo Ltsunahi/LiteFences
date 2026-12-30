@@ -137,6 +137,94 @@ pub fn destination(c: &Config, fallback: usize, label: &str, path: &str) -> usiz
         .unwrap_or(fallback)
 }
 
+/// 将可见项目按分组顺序归组，保留所有非兜底分组的手动分配。
+pub fn apply_all_group_rules(
+    config: &mut Config,
+    fallback_idx: usize,
+    candidates: &[(String, String)],
+) -> usize {
+    if fallback_idx >= config.groups.len() {
+        return 0;
+    }
+    let protected: HashSet<_> = config
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != fallback_idx)
+        .flat_map(|(_, group)| &group.paths)
+        .chain(&config.hidden)
+        .map(|path| key(path))
+        .collect();
+    let mut moved = HashSet::new();
+    for (name, path) in candidates {
+        let k = key(path);
+        if path.is_empty() || protected.contains(&k) || moved.contains(&k) {
+            continue;
+        }
+        if let Some((_, group)) = config.groups.iter_mut().enumerate().find(|(i, group)| {
+            *i != fallback_idx && !group.rules.is_empty() && matches_rules(name, path, &group.rules)
+        }) {
+            group.paths.push(path.clone());
+            moved.insert(k);
+        }
+    }
+    if !moved.is_empty() {
+        config.groups[fallback_idx]
+            .paths
+            .retain(|p| !moved.contains(&key(p)));
+    }
+    moved.len()
+}
+
+#[test]
+fn apply_all_group_rules_routes_once_in_group_order() {
+    let mut c = Config::default();
+    let mut other = new_group("其它".into());
+    other.rules.push(".pdf".into());
+    other.paths = vec![r"C:\A.pdf".into(), "keep.txt".into(), "absent.pdf".into()];
+    let mut docs = new_group("文档".into());
+    docs.rules.push(".pdf".into());
+    let mut work = new_group("工作".into());
+    work.rules.push("会议".into());
+    c.groups = vec![other, docs, work];
+    let candidates = [
+        ("会议".into(), "c:/a.PDF".into()),
+        ("重复".into(), r"C:\A.pdf".into()),
+        ("会议记录".into(), "notes.txt".into()),
+        ("保留".into(), "keep.txt".into()),
+    ];
+    assert_eq!(apply_all_group_rules(&mut c, 0, &candidates), 2);
+    assert_eq!(c.groups[0].paths, ["keep.txt", "absent.pdf"]);
+    assert_eq!(c.groups[1].paths, ["c:/a.PDF"]);
+    assert_eq!(c.groups[2].paths, ["notes.txt"]);
+    let after = c.clone();
+    assert_eq!(apply_all_group_rules(&mut c, 0, &candidates), 0);
+    assert_eq!(c, after);
+}
+
+#[test]
+fn apply_all_group_rules_preserves_manual_and_hidden_items() {
+    let mut c = Config::default();
+    let mut docs = new_group("文档".into());
+    docs.rules.push(".pdf".into());
+    let mut pinned = new_group("收藏".into());
+    pinned.paths.push(r"D:\Manual.pdf".into());
+    c.groups = vec![docs, new_group("其它".into()), pinned];
+    c.hidden.push("hidden.pdf".into());
+    let candidates = [
+        ("手动".into(), "d:/manual.PDF".into()),
+        ("隐藏".into(), "hidden.pdf".into()),
+    ];
+    let before = c.clone();
+    assert_eq!(apply_all_group_rules(&mut c, 1, &candidates), 0);
+    assert_eq!(apply_all_group_rules(&mut c, 1, &[]), 0);
+    assert_eq!(
+        apply_all_group_rules(&mut c, 99, &[("新".into(), "new.pdf".into())]),
+        0
+    );
+    assert_eq!(c, before);
+}
+
 pub fn attach(c: &mut Config, id: usize, path: String) {
     let k = key(&path);
     c.hidden.retain(|p| key(p) != k);

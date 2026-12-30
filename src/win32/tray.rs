@@ -91,6 +91,7 @@ pub fn set_autostart(enabled: bool) -> bool {
 }
 
 pub const CHECK_ON_STARTUP: usize = 76;
+pub const APPLY_GROUP_RULES: usize = 83;
 pub const CLEAR_HISTORY: usize = 77;
 pub const FOLD_ALL: usize = 74;
 pub const EXPAND_ALL: usize = 75;
@@ -182,6 +183,12 @@ pub(crate) fn menu(
     (undo, redo): (bool, bool),
     active: &super::hooks::ActiveHotkeys,
 ) -> usize {
+    let fallback = crate::model::groups::fallback_index(config);
+    let has_rules = config
+        .groups
+        .iter()
+        .enumerate()
+        .any(|(i, g)| Some(i) != fallback && !g.rules.is_empty());
     let s = &config.settings;
     theme::enable_native_dark_menus(theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark);
     // SAFETY: 在控制器线程创建菜单，返回命令后释放整棵菜单。
@@ -297,6 +304,7 @@ pub(crate) fn menu(
             }
         }
         for (id, label, enabled) in [
+            (APPLY_GROUP_RULES, i18n::apply_group_rules(), has_rules),
             (UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo),
             (REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo),
             (

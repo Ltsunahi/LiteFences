@@ -135,6 +135,21 @@ impl App {
                 self.config.groups.push(groups::new_group(name));
                 self.rebuild()?;
             }
+            tray::APPLY_GROUP_RULES => {
+                let candidates: Vec<_> = self
+                    .windows
+                    .borrow()
+                    .iter()
+                    .take(self.config.groups.len())
+                    .flat_map(|window| window.search_items().1)
+                    .map(|item| (item.label, item.path.to_string_lossy().into_owned()))
+                    .collect();
+                self.edit(|c| {
+                    if let Some(fallback) = groups::fallback_index(c) {
+                        groups::apply_all_group_rules(c, fallback, &candidates);
+                    }
+                })?;
+            }
             tray::REFRESH => self.refresh()?,
             tray::ICONS => host::toggle_native_desktop_icons(!icons, &self.flag),
             tray::START => {

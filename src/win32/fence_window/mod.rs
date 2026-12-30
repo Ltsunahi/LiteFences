@@ -219,7 +219,7 @@ impl State {
             self.scroll_goal = self.scroll_goal.clamp(0, self.layout.max_scroll);
         }
     }
-    fn select_visible(&mut self, i: usize) {
+    fn reveal_tile(&mut self, i: usize) {
         let tile = self.layout.tiles[i];
         let v = self.layout.viewport;
         let offset = if tile.y < v.y || tile.height > v.height {
@@ -229,10 +229,13 @@ impl State {
         };
         self.scroll_y = (self.layout.scroll_y + offset).clamp(0, self.layout.max_scroll);
         self.scroll_goal = self.scroll_y;
+        self.layout();
+    }
+    fn select_visible(&mut self, i: usize) {
+        self.reveal_tile(i);
         self.selected_tiles = vec![i];
         self.hovered_tile = None;
         self.selection_anchor = Some(i);
-        self.layout();
     }
     fn apply_theme(&mut self) {
         self.palette = self.spec.palette();
@@ -1261,6 +1264,19 @@ impl Runtime {
                 .collect()
         };
         let event = match key {
+            VK_F5 => FenceEvent::Refresh(id),
+            VK_APPS | VK_F10 if key == VK_APPS || shift => {
+                let rect = if let Some(i) = current.filter(|&i| i < s.layout.tiles.len()) {
+                    s.reveal_tile(i);
+                    self.invalidate();
+                    s.layout.tiles[i]
+                } else {
+                    s.layout.header
+                };
+                drop(s);
+                self.menu(rect.x + rect.width / 2, rect.y + rect.height / 2, None);
+                return true;
+            }
             VK_TAB => FenceEvent::FocusSibling { id, reverse: shift },
             VK_A if ctrl => {
                 s.selected_tiles = (0..s.spec.items.len()).collect();
@@ -1768,6 +1784,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 (rt.emit)(FenceEvent::RevealInExplorer(path));
             }
         }
+        // F10 也可能作为系统键送达。
+        WM_SYSKEYDOWN if w.0 == VK_F10.0 as usize && rt.key_down(VK_F10) => {}
         WM_KEYDOWN if rt.key_down(VIRTUAL_KEY(w.0 as u16)) => {}
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // SAFETY: 仅用户点击时将焦点交给本线程的分组窗口。
