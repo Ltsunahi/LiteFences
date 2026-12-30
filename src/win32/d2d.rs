@@ -92,6 +92,7 @@ pub struct FenceRenderState<'a> {
     pub locked: bool,
     pub back_button_hovered: bool,
     pub menu_button_hovered: bool,
+    pub scrollbar_active: bool,
     pub hovered_tile: Option<usize>,
     pub marquee: Option<RectI>,
     pub selected_tiles: &'a [usize],
@@ -116,6 +117,7 @@ pub struct FenceSurface {
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
     dc: ID2D1DeviceContext,
+    brush: ID2D1SolidColorBrush,
     fonts: HashMap<(u32, FontStyle), IDWriteTextFormat>,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
     size: (u32, u32),
@@ -202,6 +204,7 @@ impl FenceSurface {
                 chain,
                 _target: target,
                 visual,
+                brush: dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?,
                 dc,
                 icons: HashMap::new(),
                 fonts: HashMap::new(),
@@ -365,10 +368,9 @@ impl FenceSurface {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         // SAFETY: 所有画刷及位图属于同一设备，绘制期间不退出。
         unsafe {
-            let brush = dc.CreateSolidColorBrush(&color(p.text_primary), None)?;
             let ink = |c| {
-                brush.SetColor(&color(c));
-                &brush
+                self.brush.SetColor(&color(c));
+                &self.brush
             };
             let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
                 dc.DrawText(
@@ -530,10 +532,9 @@ impl FenceSurface {
         let fold = layout.fold_button.x as f32;
         // SAFETY: 所有资源均属于当前设备，帧内无提前返回，裁剪成对使用。
         unsafe {
-            let brush = dc.CreateSolidColorBrush(&color(p.text_primary), None)?;
             let ink = |c| {
-                brush.SetColor(&color(c));
-                &brush
+                self.brush.SetColor(&color(c));
+                &self.brush
             };
             let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
                 dc.DrawText(
@@ -810,9 +811,15 @@ impl FenceSurface {
                     let len = layout.viewport.height as f32;
                     let thumb = layout.thumb_height as f32;
                     let y = top + (len - thumb) * layout.scroll_y as f32 / layout.max_scroll as f32;
+                    let (width, tint) = if state.scrollbar_active {
+                        (6. * d, p.scrollbar.with_alpha(p.scrollbar.a.max(0.75)))
+                    } else {
+                        (3. * d, p.scrollbar)
+                    };
+                    let right = w - 4. * d;
                     dc.FillRoundedRectangle(
-                        &round(rect(w - 7. * d, y, w - 4. * d, y + thumb), 1.5 * d),
-                        ink(p.scrollbar),
+                        &round(rect(right - width, y, right, y + thumb), width / 2.),
+                        ink(tint),
                     );
                 }
             }

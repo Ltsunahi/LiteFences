@@ -150,6 +150,7 @@ struct Marquee {
 }
 struct State {
     edge_pointer: Option<(i32, i32)>,
+    scrollbar_hovered: bool,
     scrubbing: bool,
     marquee: Option<Marquee>,
     press: Option<TilePress>,
@@ -406,6 +407,7 @@ impl FenceWindow {
             high_surrogate: None,
             drop_active: false,
             edge_pointer: None,
+            scrollbar_hovered: false,
             scrubbing: false,
             marquee: None,
             press: None,
@@ -844,6 +846,7 @@ impl Runtime {
             locked: s.spec.settings.locked,
             back_button_hovered: s.back_button_hovered,
             menu_button_hovered: s.menu_button_hovered,
+            scrollbar_active: s.scrollbar_hovered || s.scrubbing,
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
             marquee: s
@@ -1379,8 +1382,9 @@ impl Runtime {
             }
         }
     }
-    fn scrub(&self, y: i32) {
+    fn scrub(&self, x: i32, y: i32) {
         let mut s = self.state.borrow_mut();
+        s.scrollbar_hovered = s.layout.hit_test(x, y) == HitTarget::Scrollbar;
         let scroll = scroll_from_track_y(&s.layout, y);
         s.scroll_goal = scroll;
         if s.scroll_y != scroll {
@@ -1402,10 +1406,6 @@ impl Runtime {
     }
     fn mouse_move(&self, x: i32, y: i32) {
         self.set_fence_hovered(self.inside());
-        if self.state.borrow().scrubbing {
-            self.scrub(y);
-            return;
-        }
         // SAFETY: 跟踪结构只在本次调用期间使用。
         unsafe {
             let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -1414,6 +1414,10 @@ impl Runtime {
                 hwndTrack: self.hwnd,
                 ..Default::default()
             });
+        }
+        if self.state.borrow().scrubbing {
+            self.scrub(x, y);
+            return;
         }
         let mut s = self.state.borrow_mut();
         if s.marquee.is_some() {
@@ -1431,6 +1435,7 @@ impl Runtime {
         let Some(offset) = s.drag else {
             let target = s.layout.hit_test(x, y);
             let header = s.layout.header.contains(x, y);
+            let scrollbar = target == HitTarget::Scrollbar;
             let menu = target == HitTarget::MenuButton;
             let tile = match target {
                 HitTarget::Tile(i) => Some(i),
@@ -1440,10 +1445,12 @@ impl Runtime {
             if back != s.back_button_hovered
                 || tile != s.hovered_tile
                 || header != s.header_hovered
+                || scrollbar != s.scrollbar_hovered
                 || menu != s.menu_button_hovered
             {
                 s.back_button_hovered = back;
                 s.header_hovered = header;
+                s.scrollbar_hovered = scrollbar;
                 s.menu_button_hovered = menu;
                 s.hovered_tile = tile;
                 self.invalidate();
@@ -1572,7 +1579,7 @@ impl Runtime {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
-                self.scrub(y);
+                self.scrub(x, y);
             }
             HitTarget::ContentEmpty => {
                 // SAFETY: 仅在按下时读取 Ctrl，回拖时沿用初始选区。
@@ -1816,6 +1823,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             s.hovered_tile = None;
             s.back_button_hovered = false;
             s.header_hovered = false;
+            s.scrollbar_hovered = false;
             s.menu_button_hovered = false;
             drop(s);
             rt.invalidate();
@@ -1847,7 +1855,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             if rt.state.borrow().scrubbing {
                 if msg == WM_LBUTTONUP {
-                    rt.scrub(y);
+                    rt.scrub(x, y);
                 }
                 rt.end_press();
             } else if rt.state.borrow().marquee.is_some() {
