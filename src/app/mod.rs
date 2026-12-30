@@ -1104,8 +1104,11 @@ impl App {
                     c.portals[id - n].sort = ["folder", "name", "time"][mode].into();
                 }
             })?,
-            OpenItem(p) => self.launch(p, shell::open_item),
-            RunAsAdmin(p) => self.launch(p, shell::run_as_admin),
+            OpenItem(p) => self.launch([p], shell::open_item),
+            OpenItems(paths) => {
+                self.launch(paths.into_iter().take(MAX_BATCH_OPEN), shell::open_item)
+            }
+            RunAsAdmin(p) => self.launch([p], shell::run_as_admin),
             RevealInExplorer(p) => {
                 shell::reveal_in_explorer(&p);
             }
@@ -1246,11 +1249,18 @@ impl App {
         self.refresh_search();
     }
 
-    fn launch(&mut self, p: PathBuf, open: fn(&Path) -> bool) {
-        if open(&p) {
+    fn launch(&mut self, paths: impl IntoIterator<Item = PathBuf>, open: fn(&Path) -> bool) {
+        let mut changed = false;
+        for p in paths {
+            if !open(&p) {
+                continue;
+            }
             let usage = self.config.usage.entry(path_key(&p)).or_default();
             usage.count = usage.count.saturating_add(1);
             usage.last_used = unix_now();
+            changed = true;
+        }
+        if changed {
             self.save();
         }
     }

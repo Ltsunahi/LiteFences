@@ -31,6 +31,10 @@ pub fn add_files() -> &'static str {
     t("添加文件…", "Add Files...")
 }
 
+pub fn open_selected() -> &'static str {
+    t("打开所选项", "Open Selected")
+}
+
 pub fn open_portal_folder() -> &'static str {
     t("在资源管理器中打开", "Open Folder in Explorer")
 }
@@ -162,11 +166,13 @@ mod tests {
         let previous = LANGUAGE.load(Ordering::Relaxed);
         set_language("zh");
         let labels = || (double_click_hide(), snap_to_edges(), add_files());
+        let zh_open = open_selected();
         let zh_labels = labels();
         let zh_maintenance = (rebuild_icon_cache(), reset_fence_overrides());
         let zh_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
+        let en_open = open_selected();
         let en_labels = labels();
         let en_maintenance = (rebuild_icon_cache(), reset_fence_overrides());
         let en_commands = (check_on_startup(), clear_history(), clear_snapshots());
@@ -184,6 +190,7 @@ mod tests {
                 "Add Files..."
             )
         );
+        assert_eq!((zh_open, en_open), ("打开所选项", "Open Selected"));
         assert_eq!(zh_maintenance, ("重建图标缓存", "恢复全局外观"));
         assert_eq!(
             en_maintenance,

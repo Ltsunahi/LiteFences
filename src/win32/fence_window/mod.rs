@@ -36,7 +36,9 @@ use windows::{
     core::{Result, w},
 };
 
-#[derive(Clone, Debug)]
+pub(crate) const MAX_BATCH_OPEN: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FenceItem {
     pub path: PathBuf,
     pub label: String,
@@ -128,6 +130,7 @@ pub enum FenceEvent {
     Delete(usize),
     ThemeChanged(usize),
     OpenItem(PathBuf),
+    OpenItems(Vec<PathBuf>),
     RunAsAdmin(PathBuf),
     RevealInExplorer(PathBuf),
     ShowProperties(PathBuf),
@@ -594,6 +597,17 @@ impl FenceWindow {
     }
     pub fn set_items(&self, spec: FenceSpec) {
         self.set_always_on_top(spec.always_on_top);
+        {
+            let mut s = self.inner.state.borrow_mut();
+            s.spec.is_default = spec.is_default;
+            if s.spec.title == spec.title
+                && s.spec.can_go_up == spec.can_go_up
+                && s.spec.accent_override == spec.accent_override
+                && s.spec.items == spec.items
+            {
+                return;
+            }
+        }
         self.inner.end_press();
         let mut s = self.inner.state.borrow_mut();
         if spec.is_portal && s.spec.title != spec.title {
@@ -624,7 +638,6 @@ impl FenceWindow {
         s.back_button_hovered &= spec.can_go_up;
         let update_border = s.focused && s.spec.accent_override != spec.accent_override;
         s.spec.accent_override = spec.accent_override;
-        s.spec.is_default = spec.is_default;
         s.hovered_tile = None;
         s.layout();
         drop(s);
@@ -1262,7 +1275,7 @@ impl Runtime {
         }
     }
 
-    fn key_down(&self, key: VIRTUAL_KEY) -> bool {
+    fn key_down(&self, key: VIRTUAL_KEY, repeated: bool) -> bool {
         if key == VK_ESCAPE {
             self.end_press();
             let mut s = self.state.borrow_mut();
@@ -1309,7 +1322,6 @@ impl Runtime {
             s.selected_tiles
                 .iter()
                 .map(|&i| s.spec.items[i].path.clone())
-                .collect()
         };
         let event = match key {
             VK_F5 => FenceEvent::Refresh(id),
@@ -1341,8 +1353,17 @@ impl Runtime {
             VK_BACK if portal && s.spec.can_go_up => FenceEvent::GoUp(id),
             VK_C if ctrl && shift => FenceEvent::FoldAll(true),
             VK_E if ctrl && shift => FenceEvent::FoldAll(false),
-            VK_C if ctrl && current.is_some() => FenceEvent::CopyPaths(paths()),
-            VK_DELETE if !portal && current.is_some() => FenceEvent::RemoveItems(id, paths()),
+            VK_C if ctrl && current.is_some() => FenceEvent::CopyPaths(paths().collect()),
+            VK_DELETE if !portal && current.is_some() => {
+                FenceEvent::RemoveItems(id, paths().collect())
+            }
+            VK_RETURN if !ctrl && !shift && s.selected_tiles.len() > 1 => {
+                // 长按回车时只打开一批。
+                if repeated {
+                    return true;
+                }
+                FenceEvent::OpenItems(paths().take(MAX_BATCH_OPEN).collect())
+            }
             VK_RETURN => {
                 let Some(i) = current else { return false };
                 let item = s.spec.items[i].clone();
@@ -1838,8 +1859,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         // F10 也可能作为系统键送达。
-        WM_SYSKEYDOWN if w.0 == VK_F10.0 as usize && rt.key_down(VK_F10) => {}
-        WM_KEYDOWN if rt.key_down(VIRTUAL_KEY(w.0 as u16)) => {}
+        WM_SYSKEYDOWN if w.0 == VK_F10.0 as usize && rt.key_down(VK_F10, false) => {}
+        WM_KEYDOWN if rt.key_down(VIRTUAL_KEY(w.0 as u16), l.0 & (1 << 30) != 0) => {}
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // SAFETY: 仅用户点击时将焦点交给本线程的分组窗口。
             unsafe {

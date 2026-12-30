@@ -65,7 +65,11 @@ impl Runtime {
         const GROUP_BASE: usize = 31;
         let labels: &[&str] = if item.is_some() {
             &[
-                t("打开", "Open"),
+                if paths.len() > 1 {
+                    i18n::open_selected()
+                } else {
+                    t("打开", "Open")
+                },
                 t("以管理员身份运行", "Run as administrator"),
                 t("打开文件所在位置", "Open file location"),
                 t("复制路径", "Copy paths"),
@@ -279,6 +283,7 @@ impl Runtime {
         }
         if let Some(item) = item {
             match cmd {
+                1 if paths.len() > 1 => (self.emit)(FenceEvent::OpenItems(paths)),
                 1 => self.open(id, item, portal),
                 2 => (self.emit)(FenceEvent::RunAsAdmin(item.path)),
                 3 => (self.emit)(FenceEvent::RevealInExplorer(item.path)),
