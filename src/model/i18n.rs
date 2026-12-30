@@ -43,6 +43,14 @@ pub fn clear_snapshots() -> &'static str {
     t("清空快照", "Clear Snapshots")
 }
 
+pub fn rebuild_icon_cache() -> &'static str {
+    t("重建图标缓存", "Rebuild Icon Cache")
+}
+
+pub fn reset_fence_overrides() -> &'static str {
+    t("恢复全局外观", "Reset Fence Overrides")
+}
+
 pub fn apply_group_rules() -> &'static str {
     t("立即按规则归组", "Apply Auto-Group Rules")
 }
@@ -155,10 +163,12 @@ mod tests {
         set_language("zh");
         let labels = || (double_click_hide(), snap_to_edges(), add_files());
         let zh_labels = labels();
+        let zh_maintenance = (rebuild_icon_cache(), reset_fence_overrides());
         let zh_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
         let en_labels = labels();
+        let en_maintenance = (rebuild_icon_cache(), reset_fence_overrides());
         let en_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let en = format_tile_tooltip("File", "path", true);
         LANGUAGE.store(previous, Ordering::Relaxed);
@@ -173,6 +183,11 @@ mod tests {
                 "Snap to Edges",
                 "Add Files..."
             )
+        );
+        assert_eq!(zh_maintenance, ("重建图标缓存", "恢复全局外观"));
+        assert_eq!(
+            en_maintenance,
+            ("Rebuild Icon Cache", "Reset Fence Overrides")
         );
         assert_eq!(zh_commands, ("启动时检查更新", "清空常用记录", "清空快照"));
         assert_eq!(

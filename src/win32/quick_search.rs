@@ -412,6 +412,12 @@ impl QuickSearch {
             &self.loader,
         )
     }
+    pub fn rebuild_icons(&mut self) -> io::Result<()> {
+        if let Some(surface) = self.surface.get_mut() {
+            surface.clear_icons();
+        }
+        self.draw()
+    }
     fn draw(&self) -> io::Result<()> {
         match self.render() {
             Err(e) if is_device_lost(&e) => {

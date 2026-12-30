@@ -280,6 +280,22 @@ impl App {
         })
     }
 
+    fn rebuild_icon_cache(&mut self) -> io::Result<()> {
+        self.cache.borrow_mut().clear();
+        if let Err(e) = fs::remove_file(self.path.with_file_name("icons.bin"))
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            log(&format!("删除图标缓存失败 {e}"));
+        }
+        for window in self.windows.borrow().iter() {
+            window.rebuild_icons();
+        }
+        if let Some(search) = &mut self.search {
+            search.rebuild_icons()?;
+        }
+        Ok(())
+    }
+
     fn save_icons(&self) {
         let mut cache = self.cache.borrow_mut();
         if cache.is_dirty()

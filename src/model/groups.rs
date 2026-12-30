@@ -6,6 +6,37 @@ use super::{
 };
 use std::collections::{HashMap, HashSet};
 
+pub fn has_appearance_overrides(config: &Config) -> bool {
+    config
+        .groups
+        .iter()
+        .any(|g| g.opacity.is_some() || g.backdrop.is_some())
+        || config
+            .portals
+            .iter()
+            .any(|p| p.opacity.is_some() || p.backdrop.is_some())
+}
+
+pub fn reset_appearance_overrides(config: &mut Config) -> usize {
+    let groups = config
+        .groups
+        .iter_mut()
+        .map(|g| (&mut g.opacity, &mut g.backdrop));
+    let portals = config
+        .portals
+        .iter_mut()
+        .map(|p| (&mut p.opacity, &mut p.backdrop));
+    let mut changed = 0;
+    for (opacity, backdrop) in groups.chain(portals) {
+        if opacity.is_some() || backdrop.is_some() {
+            *opacity = None;
+            *backdrop = None;
+            changed += 1;
+        }
+    }
+    changed
+}
+
 pub fn key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
@@ -475,6 +506,31 @@ mod tests {
         }
         c
     }
+    #[test]
+    fn reset_counts_each_fence_once_and_preserves_other_settings() {
+        let mut c = parse_import_bytes(include_bytes!("fixtures/config.json")).unwrap();
+        c.groups.push(new_group("未修改".into()));
+        let original = c.clone();
+        c.groups[0].opacity = Some(0.75);
+        c.groups[0].backdrop = Some(BackdropStyle::Mica);
+        c.portals[0].opacity = Some(0.55);
+        assert!(has_appearance_overrides(&c));
+        assert_eq!(reset_appearance_overrides(&mut c), 2);
+        assert_eq!(c, original);
+        assert!(!has_appearance_overrides(&c));
+        assert_eq!(reset_appearance_overrides(&mut c), 0);
+    }
+
+    #[test]
+    fn portal_backdrop_alone_enables_reset() {
+        let mut c = parse_import_bytes(include_bytes!("fixtures/config.json")).unwrap();
+        c.groups.clear();
+        c.portals[0].backdrop = Some(BackdropStyle::MicaAlt);
+        assert!(has_appearance_overrides(&c));
+        assert_eq!(reset_appearance_overrides(&mut c), 1);
+        assert_eq!(c.portals[0].backdrop, None);
+    }
+
     fn order(c: &Config) -> Vec<&str> {
         c.items.iter().map(|e| e.icon.as_deref().unwrap()).collect()
     }

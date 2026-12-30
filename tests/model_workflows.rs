@@ -349,3 +349,59 @@ fn pinned_fences_survive_snapshot_navigation_and_cleanup() -> io::Result<()> {
     assert!(restored.groups[0].always_on_top && restored.portals[0].always_on_top);
     Ok(())
 }
+
+#[test]
+fn regroup_search_and_reset_maintenance_state() -> io::Result<()> {
+    use litefences::model::rules::disambiguate_labels;
+
+    let mut config =
+        config::parse_import_bytes(include_bytes!("../src/model/fixtures/config.json"))?;
+    let mut tools = groups::new_group("工具".into());
+    tools.rules.push(".exe".into());
+    config.groups.push(tools);
+    let candidates = [
+        ("编辑器".into(), config.groups[0].paths[0].clone()),
+        ("编辑器".into(), String::from(r"D:\Apps\a.exe")),
+    ];
+    assert_eq!(
+        groups::apply_all_group_rules(&mut config, 0, &candidates),
+        2
+    );
+    assert!(config.groups[0].paths.is_empty());
+    let results: Vec<_> = config.groups[1]
+        .paths
+        .iter()
+        .map(|path| ("编辑器", path.as_str()))
+        .collect();
+    assert_eq!(
+        disambiguate_labels(&results),
+        ["编辑器 — Tools", "编辑器 — Apps"]
+    );
+
+    let mut cache = IconCache::default();
+    for (_, path) in results {
+        cache.put(groups::key(path), 1, 2, vec![128; 48 * 48 * 4]);
+    }
+    let global = config.clone();
+    config.groups[1].opacity = Some(0.55);
+    config.portals[0].backdrop = Some(config::BackdropStyle::Mica);
+    let mut snapshots = SnapshotStore::default();
+    snapshots.capture("归组后".into(), 1, &config);
+    let mut history = UndoStack::default();
+    history.push(config.clone());
+    assert_eq!(groups::reset_appearance_overrides(&mut config), 2);
+    assert_eq!(config, global);
+    assert!(snapshots.clear());
+    assert!(cache.clear());
+    assert!(history.undo(&mut config));
+    assert_eq!(config.groups[1].opacity, Some(0.55));
+    assert_eq!(
+        config.portals[0].backdrop,
+        Some(config::BackdropStyle::Mica)
+    );
+    assert!(snapshots.snapshots.is_empty());
+    for path in &config.groups[1].paths {
+        assert_eq!(cache.get(&groups::key(path), 1, 2), None);
+    }
+    Ok(())
+}

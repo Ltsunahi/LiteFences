@@ -620,6 +620,16 @@ impl FenceWindow {
             self.inner.sync_border();
         }
         self.inner.hide_tooltip();
+        self.clear_icons();
+    }
+    pub fn rebuild_icons(&self) {
+        self.clear_icons();
+        // SAFETY: 窗口由当前线程持有，已释放表面借用，可同步处理 WM_PAINT。
+        unsafe {
+            let _ = UpdateWindow(self.hwnd());
+        }
+    }
+    fn clear_icons(&self) {
         if let Ok(mut surface) = self.inner.surface.try_borrow_mut()
             && let Some(surface) = surface.as_mut()
         {

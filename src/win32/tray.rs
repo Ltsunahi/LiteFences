@@ -91,6 +91,8 @@ pub fn set_autostart(enabled: bool) -> bool {
 }
 
 pub const CHECK_ON_STARTUP: usize = 76;
+pub const REBUILD_ICON_CACHE: usize = 84;
+pub const RESET_FENCE_OVERRIDES: usize = 85;
 pub const APPLY_GROUP_RULES: usize = 83;
 pub const CLEAR_HISTORY: usize = 77;
 pub const FOLD_ALL: usize = 74;
@@ -305,6 +307,11 @@ pub(crate) fn menu(
         }
         for (id, label, enabled) in [
             (APPLY_GROUP_RULES, i18n::apply_group_rules(), has_rules),
+            (
+                RESET_FENCE_OVERRIDES,
+                i18n::reset_fence_overrides(),
+                crate::model::groups::has_appearance_overrides(config),
+            ),
             (UNDO, t("撤销\tCtrl+Z", "Undo\tCtrl+Z"), undo),
             (REDO, t("重做\tCtrl+Y", "Redo\tCtrl+Y"), redo),
             (
@@ -320,6 +327,7 @@ pub(crate) fn menu(
                 to_wide(label).as_ptr(),
             );
         }
+        item(m, REBUILD_ICON_CACHE, i18n::rebuild_icon_cache(), false);
         item(m, REFRESH, t("刷新桌面", "Refresh desktop"), false);
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         submenu(

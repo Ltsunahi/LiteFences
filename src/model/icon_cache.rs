@@ -93,6 +93,15 @@ impl IconCache {
     pub fn invalidate(&mut self, key: &str) {
         self.dirty |= self.entries.remove(key).is_some();
     }
+    pub fn clear(&mut self) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        self.entries.clear();
+        self.dirty = true;
+        true
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -135,6 +144,45 @@ mod tests {
         c.put("b".into(), 1, 2, vec![3; BYTES]);
         c
     }
+    #[test]
+    fn clear_marks_only_nonempty_cache_dirty() {
+        let mut empty = IconCache::default();
+        assert!(!empty.clear());
+        assert!(!empty.is_dirty());
+
+        let mut cache = sample();
+        cache.dirty = false;
+        assert!(cache.clear());
+        assert!(cache.entries.is_empty());
+        assert!(cache.is_dirty());
+        assert!(!cache.clear());
+        assert!(cache.is_dirty());
+    }
+
+    #[test]
+    fn cleared_cache_replaces_saved_entries() -> io::Result<()> {
+        let file = path("clear");
+        let mut cache = sample();
+        cache.save(&file)?;
+        assert!(cache.clear());
+        cache.save(&file)?;
+        assert!(!cache.is_dirty());
+        assert!(IconCache::read(&file)?.entries.is_empty());
+        fs::remove_file(file)
+    }
+
+    #[test]
+    fn rebuild_reloads_pixels_with_unchanged_fingerprint() {
+        let mut cache = sample();
+        assert_eq!(cache.get("桌面", 42, 9).unwrap()[0], 17);
+        assert!(cache.clear());
+        assert_eq!(cache.get("桌面", 42, 9), None);
+        let updated = vec![23; BYTES];
+        cache.put("桌面".into(), 42, 9, updated.clone());
+        assert_eq!(cache.get("桌面", 42, 9), Some(updated.as_slice()));
+        assert_eq!(cache.get("b", 1, 2), None);
+    }
+
     #[test]
     fn round_trip_and_prune() {
         let p = path("round");

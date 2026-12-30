@@ -150,6 +150,18 @@ impl App {
                     }
                 })?;
             }
+            tray::REBUILD_ICON_CACHE => self.rebuild_icon_cache()?,
+            tray::RESET_FENCE_OVERRIDES => {
+                let before = self.config.clone();
+                if groups::reset_appearance_overrides(&mut self.config) > 0 {
+                    self.undo.push((before, self.revision));
+                    self.save();
+                    for window in self.windows.borrow().iter() {
+                        window.set_opacity(None);
+                        window.set_backdrop(None);
+                    }
+                }
+            }
             tray::REFRESH => self.refresh()?,
             tray::ICONS => host::toggle_native_desktop_icons(!icons, &self.flag),
             tray::START => {
