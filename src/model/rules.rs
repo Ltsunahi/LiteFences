@@ -190,6 +190,26 @@ pub fn find_typeahead_match(labels: &[&str], query: &str, current: Option<usize>
         .map(|(_, _, i)| i)
 }
 
+/// 仅给可见的同名项追加父目录。盘符根目录保留盘符，无父目录时保留原名。
+pub fn disambiguate_labels(items: &[(&str, &str)]) -> Vec<String> {
+    let mut counts = HashMap::new();
+    for &(name, _) in items {
+        *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+    }
+    items
+        .iter()
+        .map(|&(name, path)| {
+            if counts[&name.to_lowercase()] > 1
+                && let Some((parent, _)) = path.rsplit_once(['/', '\\'])
+                && let Some(folder) = parent.rsplit(['/', '\\']).find(|s| !s.is_empty())
+            {
+                return format!("{name} — {folder}");
+            }
+            name.to_owned()
+        })
+        .collect()
+}
+
 pub fn quick_matches<'a>(
     query: &str,
     entries: impl Iterator<Item = (&'a SearchKey, (u32, u64))>,
@@ -238,6 +258,40 @@ pub fn ranked_search<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unique_labels_stay_clean() {
+        assert_eq!(
+            disambiguate_labels(&[("one", "a/one"), ("two", "b/two")]),
+            ["one", "two"]
+        );
+    }
+
+    #[test]
+    fn duplicate_labels_use_parent_folders() {
+        assert_eq!(
+            disambiguate_labels(&[
+                ("README.md", r"C:\work\app\README.md"),
+                ("notes", r"C:\work\notes"),
+                ("readme.md", r"D:\docs\readme.md"),
+                ("Readme.md", "src/Readme.md"),
+            ]),
+            [
+                "README.md — app",
+                "notes",
+                "readme.md — docs",
+                "Readme.md — src"
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_labels_handle_roots_and_missing_parents() {
+        assert_eq!(
+            disambiguate_labels(&[("a", r"C:\a"), ("a", "/a"), ("a", "a"), ("a", "")]),
+            ["a — C:", "a", "a", "a"]
+        );
+    }
+
     #[test]
     fn typeahead_prefix_and_fallback() {
         let labels = ["My Apple", "Application", "项目文件", "文件夹", "重庆"];

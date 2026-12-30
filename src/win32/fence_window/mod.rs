@@ -1439,15 +1439,7 @@ impl Runtime {
         }
         b.x = cursor.x - offset.x;
         b.y = cursor.y - offset.y;
-        let area = desktop_host::enumerate_monitor_work_areas()
-            .into_iter()
-            .map(|(a, _)| a)
-            .min_by_key(|a| {
-                let dx = cursor.x - cursor.x.clamp(a.x, a.right());
-                let dy = cursor.y - cursor.y.clamp(a.y, a.bottom());
-                i64::from(dx).pow(2) + i64::from(dy).pow(2)
-            })
-            .unwrap_or_else(|| desktop_host::primary_work_area().0);
+        let (area, _) = desktop_host::work_area_at_point(cursor.x, cursor.y);
         if let Some(distance) = threshold {
             b = snap_bounds(b, &(self.siblings)(id), area, distance);
         }

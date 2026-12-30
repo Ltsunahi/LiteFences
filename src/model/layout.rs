@@ -901,6 +901,32 @@ mod tests {
         );
     }
     #[test]
+    fn snap_and_clamp_on_left_monitor() {
+        let area = RectI {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let bounds = FenceBounds {
+            x: -1916,
+            y: 100,
+            width: 320,
+            height: 200,
+        };
+        let snapped = snap_bounds(bounds, &[], area, 8);
+        assert_eq!(snapped.x, -1920);
+        assert_eq!(clamp_bounds(snapped, area, 1, 1), snapped);
+
+        let crossing = FenceBounds { x: -10, ..bounds };
+        let snapped = snap_bounds(crossing, &[], area, 8);
+        assert_eq!(
+            clamp_bounds(snapped, area, 1, 1),
+            FenceBounds { x: -320, ..bounds }
+        );
+    }
+
+    #[test]
     fn clamp_and_snap() {
         let b = FenceBounds {
             x: -105,

@@ -10,7 +10,7 @@ use crate::model::{
     config::Config,
     groups,
     layout::quick_search_scale,
-    rules::{SearchKey, quick_matches},
+    rules::{SearchKey, disambiguate_labels, quick_matches},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -40,6 +40,7 @@ thread_local! {
 pub(super) struct SearchRow {
     pub path: PathBuf,
     pub custom_icon: Option<PathBuf>,
+    original_name: String,
     pub name: String,
     pub group: String,
     pub accent: Option<ColorRgba>,
@@ -75,6 +76,7 @@ pub struct QuickSearch {
     matches: Vec<usize>,
     no_matches: bool,
     selected: usize,
+    wheel_delta: i32,
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -252,6 +254,7 @@ impl QuickSearch {
             matches: vec![],
             no_matches: false,
             selected: 0,
+            wheel_delta: 0,
         };
         search.refresh(config, fences)?;
         if desktop_host::animations_enabled()
@@ -319,7 +322,8 @@ impl QuickSearch {
                         .map_or((0, 0), |u| (u.count, u.last_used)),
                     key: SearchKey::new(&item.label, &path).with_group(group_key.clone()),
                     custom_icon: item.custom_icon,
-                    name: item.label,
+                    original_name: item.label,
+                    name: String::new(),
                     is_offline: item.is_offline,
                     path: item.path,
                     group: group.clone(),
@@ -340,6 +344,22 @@ impl QuickSearch {
             &query,
             self.entries.iter().map(|entry| (&entry.key, entry.usage)),
         );
+        let visible: Vec<_> = self
+            .matches
+            .iter()
+            .map(|&i| {
+                let row = &self.entries[i];
+                (row.original_name.as_str(), row.path.to_string_lossy())
+            })
+            .collect();
+        let pairs: Vec<_> = visible
+            .iter()
+            .map(|(name, path)| (*name, path.as_ref()))
+            .collect();
+        for (&i, label) in self.matches.iter().zip(disambiguate_labels(&pairs)) {
+            self.entries[i].name = label;
+        }
+        self.wheel_delta = 0;
         self.no_matches = !query.trim().is_empty() && self.matches.is_empty();
         self.selected = previous
             .and_then(|path| {
@@ -434,8 +454,23 @@ impl QuickSearch {
         }
         start != end
     }
+    fn step_selection(&mut self, steps: i32) -> io::Result<()> {
+        if steps != 0 && self.matches.len() > 1 {
+            self.selected =
+                (self.selected as i32 + steps).rem_euclid(self.matches.len() as i32) as usize;
+            self.draw()?;
+        }
+        Ok(())
+    }
+
     pub fn handle(&mut self, msg: &MSG) -> io::Result<bool> {
-        if msg.hwnd == self.window.hwnd {
+        if msg.message == WM_MOUSEWHEEL && (msg.hwnd == self.window.hwnd || self.owns_edit(msg)) {
+            // 累积高精度滚轮的不足一格部分，向上滚动选中上一项。
+            self.wheel_delta += (msg.wParam >> 16) as i16 as i32;
+            let steps = self.wheel_delta / WHEEL_DELTA as i32;
+            self.wheel_delta %= WHEEL_DELTA as i32;
+            self.step_selection(-steps)?;
+        } else if msg.hwnd == self.window.hwnd {
             match msg.message {
                 UPDATE => self.filter(None)?,
                 WM_MOUSEMOVE | WM_LBUTTONUP => {
@@ -479,14 +514,7 @@ impl QuickSearch {
             let n = self.matches.len();
             match msg.wParam as u16 {
                 VK_UP | VK_DOWN if n > 0 => {
-                    self.selected = (self.selected
-                        + if msg.wParam == VK_UP as usize {
-                            n - 1
-                        } else {
-                            1
-                        })
-                        % n;
-                    self.draw()?;
+                    self.step_selection(if msg.wParam == VK_UP as usize { -1 } else { 1 })?;
                 }
                 VK_RETURN if ctrl && shift => self.accept(FenceEvent::RunAsAdmin),
                 VK_RETURN if ctrl => self.accept(FenceEvent::RevealInExplorer),

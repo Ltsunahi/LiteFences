@@ -261,6 +261,12 @@ pub(super) fn monitor_area(monitor: HMONITOR) -> Option<(RectI, u32)> {
     ))
 }
 
+pub fn work_area_at_point(x: i32, y: i32) -> (RectI, u32) {
+    // SAFETY: 屏幕坐标按值传入，屏幕外的点取最近显示器。
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    monitor_area(monitor).unwrap_or_else(primary_work_area)
+}
+
 pub fn primary_work_area() -> (RectI, u32) {
     // SAFETY: 主显示器包含虚拟桌面原点。
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
