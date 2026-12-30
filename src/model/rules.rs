@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::HashMap, sync::LazyLock};
+use std::{cmp::Reverse, collections::HashMap, rc::Rc, sync::LazyLock};
 
 fn extension(path: &str) -> &str {
     let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -72,6 +72,7 @@ static PINYIN: LazyLock<HashMap<char, &'static str>> = LazyLock::new(|| {
 pub struct SearchKey {
     name: String,
     ext: String,
+    group: Option<Rc<SearchKey>>,
     acronym: String,
     syllables: Vec<&'static str>,
 }
@@ -97,9 +98,14 @@ impl SearchKey {
         Self {
             name: name.to_lowercase(),
             ext: extension(path).to_lowercase(),
+            group: None,
             acronym,
             syllables,
         }
+    }
+    pub fn with_group(mut self, group: Rc<SearchKey>) -> Self {
+        self.group = Some(group);
+        self
     }
     pub fn matches(&self, query: &str) -> bool {
         self.matches_normalized(&query.trim().to_lowercase())
@@ -208,13 +214,21 @@ pub fn ranked_search<'a>(
     }
     let mut hits: Vec<_> = entries
         .enumerate()
-        .filter(|(_, (key, _))| key.matches_normalized(&q))
-        .map(|(i, (key, usage))| {
-            let name = &key.name;
-            (
-                Reverse((name == &q, name.starts_with(&q), name.contains(&q), usage)),
-                i,
-            )
+        .filter_map(|(i, (key, usage))| {
+            let rank = if key.name == q {
+                4
+            } else if key.name.starts_with(&q) {
+                3
+            } else if key.name.contains(&q) {
+                2
+            } else if key.matches_normalized(&q) {
+                1
+            } else if key.group.as_ref()?.matches_normalized(&q) {
+                0
+            } else {
+                return None;
+            };
+            Some((Reverse((rank, usage)), i))
         })
         .collect();
     hits.sort_unstable();
@@ -298,6 +312,22 @@ mod tests {
         assert_eq!(lookup("  \t", 3), [0, 2, 1]);
         assert!(lookup("", 0).is_empty());
     }
+    #[test]
+    fn group_matches_follow_direct_hits_and_usage() {
+        let group = Rc::new(SearchKey::new("开发", ""));
+        let keys = [
+            SearchKey::new("Editor", "").with_group(group.clone()),
+            SearchKey::new("Terminal", "").with_group(group.clone()),
+            SearchKey::new("Git", "").with_group(group),
+            SearchKey::new("我的开发工具", ""),
+            SearchKey::new("Other", ""),
+        ];
+        let usage = [(3, 1), (2, 10), (3, 5), (0, 0), (9, 99)];
+        for query in ["开发", "kf", "kaifa"] {
+            assert_eq!(quick_matches(query, keys.iter().zip(usage)), [3, 2, 0, 1]);
+        }
+    }
+
     #[test]
     fn ranked_search_matches() {
         let keys = [

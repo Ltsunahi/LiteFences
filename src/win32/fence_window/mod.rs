@@ -156,6 +156,7 @@ struct State {
     layout: FenceLayout,
     scroll_y: i32,
     scroll_goal: i32,
+    fence_hovered: bool,
     header_hovered: bool,
     back_button_hovered: bool,
     menu_button_hovered: bool,
@@ -366,6 +367,7 @@ impl FenceWindow {
             layout: Default::default(),
             scroll_y: 0,
             scroll_goal: 0,
+            fence_hovered: false,
             header_hovered: false,
             back_button_hovered: false,
             menu_button_hovered: false,
@@ -688,7 +690,13 @@ impl Runtime {
                 is_offline: i.is_offline,
             })
             .collect();
+        let drop_active = s.drop_active || s.highlighted;
         let state = FenceRenderState {
+            show_header: !s.spec.settings.auto_hide_titles
+                || s.spec.rolled_up
+                || s.fence_hovered
+                || drop_active
+                || s.spec.can_go_up,
             title: s.title(),
             accent_override: if s.palette.high_contrast {
                 None
@@ -707,7 +715,7 @@ impl Runtime {
                 .as_ref()
                 .map(|m| marquee_rect(&s.layout, m.start, m.end)),
             rolled_up: s.spec.rolled_up && !s.hover_unrolled && s.animation.is_none(),
-            drop_active: s.drop_active || s.highlighted,
+            drop_active,
             insertion: s.insertion,
             is_portal: s.spec.is_portal,
             can_go_up: s.spec.can_go_up,
@@ -1218,7 +1226,18 @@ impl Runtime {
         drop(s);
         self.invalidate();
     }
+    fn set_fence_hovered(&self, inside: bool) {
+        let mut s = self.state.borrow_mut();
+        let hovered = inside || s.menu_active;
+        if s.fence_hovered != hovered {
+            s.fence_hovered = hovered;
+            if s.spec.settings.auto_hide_titles {
+                self.invalidate();
+            }
+        }
+    }
     fn mouse_move(&self, x: i32, y: i32) {
+        self.set_fence_hovered(self.inside());
         if self.state.borrow().scrubbing {
             self.scrub(y);
             return;
@@ -1627,6 +1646,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_TIMER if w.0 == HOVER_CHECK_TIMER => rt.hover(false),
         WM_TIMER if matches!(w.0, HOVER_OPEN_TIMER | HOVER_CLOSE_TIMER) => rt.hover_timeout(w.0),
         WM_MOUSELEAVE => {
+            rt.set_fence_hovered(false);
             rt.hover(false);
             let mut s = rt.state.borrow_mut();
             s.hovered_tile = None;

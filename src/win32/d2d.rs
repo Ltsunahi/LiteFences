@@ -86,6 +86,7 @@ pub struct FenceRenderState<'a> {
     pub title: &'a str,
     pub accent_override: Option<ColorRgba>,
     pub items: &'a [FenceRenderItem<'a>],
+    pub show_header: bool,
     pub header_hovered: bool,
     pub locked: bool,
     pub back_button_hovered: bool,
@@ -526,134 +527,139 @@ impl FenceSurface {
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
-            dc.FillRectangle(&bounds(layout.header), ink(p.header_tint));
-            let highlight =
-                ColorRgba::rgb(255, 255, 255).with_alpha(if p.is_dark { 0.14 } else { 0.65 });
-            dc.FillRectangle(&rect(8. * d, 0., w - 8. * d, 1.), ink(highlight));
-            if !state.rolled_up {
-                dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
-            }
-            let point = |x, y| {
-                let mut v = D2D1_ELLIPSE::default().point;
-                v.X = x;
-                v.Y = y;
-                v
-            };
-            let mut x = 12. * d;
-            if state.is_portal && state.can_go_up {
-                let button = header_back_button_rect(layout.header, state.dpi);
-                if button.width > 0 {
-                    if state.back_button_hovered {
-                        dc.FillRoundedRectangle(&round(bounds(button), 8. * d), ink(p.tile_hover));
+            if state.show_header {
+                dc.FillRectangle(&bounds(layout.header), ink(p.header_tint));
+                let highlight =
+                    ColorRgba::rgb(255, 255, 255).with_alpha(if p.is_dark { 0.14 } else { 0.65 });
+                dc.FillRectangle(&rect(8. * d, 0., w - 8. * d, 1.), ink(highlight));
+                if !state.rolled_up {
+                    dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
+                }
+                let point = |x, y| {
+                    let mut v = D2D1_ELLIPSE::default().point;
+                    v.X = x;
+                    v.Y = y;
+                    v
+                };
+                let mut x = 12. * d;
+                if state.is_portal && state.can_go_up {
+                    let button = header_back_button_rect(layout.header, state.dpi);
+                    if button.width > 0 {
+                        if state.back_button_hovered {
+                            dc.FillRoundedRectangle(
+                                &round(bounds(button), 8. * d),
+                                ink(p.tile_hover),
+                            );
+                        }
+                        let cx = button.x as f32 + button.width as f32 / 2.;
+                        let cy = button.y as f32 + button.height as f32 / 2.;
+                        let tip = point(cx - 6. * d, cy);
+                        for (dx, dy) in [(7., 0.), (0., -6.), (0., 6.)] {
+                            dc.DrawLine(
+                                tip,
+                                point(cx + dx * d, cy + dy * d),
+                                ink(if p.high_contrast && state.back_button_hovered {
+                                    p.highlight_text
+                                } else {
+                                    p.text_primary
+                                }),
+                                1.7 * d,
+                                None,
+                            );
+                        }
+                        x = button.right() as f32 + 6. * d;
                     }
-                    let cx = button.x as f32 + button.width as f32 / 2.;
-                    let cy = button.y as f32 + button.height as f32 / 2.;
-                    let tip = point(cx - 6. * d, cy);
-                    for (dx, dy) in [(7., 0.), (0., -6.), (0., 6.)] {
-                        dc.DrawLine(
-                            tip,
-                            point(cx + dx * d, cy + dy * d),
-                            ink(if p.high_contrast && state.back_button_hovered {
-                                p.highlight_text
-                            } else {
-                                p.text_primary
-                            }),
-                            1.7 * d,
+                }
+                if state.accent_override.is_some() {
+                    dc.FillRoundedRectangle(
+                        &round(
+                            rect(x, top / 2. - 7. * d, x + 3. * d, top / 2. + 7. * d),
+                            1.5 * d,
+                        ),
+                        ink(accent),
+                    );
+                    x += 10. * d;
+                }
+                if state.is_portal {
+                    let y = top / 2.;
+                    let body = round(rect(x, y - 4. * d, x + 16. * d, y + 6. * d), 1.8 * d);
+                    dc.FillRoundedRectangle(
+                        &round(rect(x, y - 6. * d, x + 7. * d, y - 2. * d), 1.5 * d),
+                        ink(accent),
+                    );
+                    dc.FillRoundedRectangle(&body, ink(accent));
+                    dc.FillRectangle(
+                        &rect(x + 2. * d, y - 2. * d, x + 14. * d, y - d),
+                        ink(highlight),
+                    );
+                    x += 22. * d;
+                }
+                let menu = layout.menu_button_rect;
+                let show_lock = state.locked && state.header_hovered && menu.width > 0;
+                let count_right = menu.x as f32 - if show_lock { 18. * d } else { 0. };
+                let split = count_right - 38. * d;
+                if split > x {
+                    text(state.title, &title, rect(x, 0., split, top), p.text_primary);
+                }
+                if split >= x {
+                    text(
+                        &state.items.len().to_string(),
+                        &count,
+                        rect(split + 4. * d, 0., count_right, top),
+                        p.text_secondary,
+                    );
+                }
+                if state.header_hovered && menu.width > 0 {
+                    let cx = menu.x as f32 + menu.width as f32 / 2.;
+                    let cy = top / 2.;
+                    if show_lock {
+                        let x = (menu.x as f32 - 9. * d).round();
+                        let y = cy.round();
+                        let brush = ink(p.fold_chevron);
+                        dc.DrawRoundedRectangle(
+                            &round(rect(x - 3. * d, y - 6. * d, x + 3. * d, y + 3. * d), 3. * d),
+                            brush,
+                            1.5 * d,
                             None,
                         );
+                        dc.FillRoundedRectangle(
+                            &round(rect(x - 5. * d, y - d, x + 5. * d, y + 6. * d), 1.5 * d),
+                            brush,
+                        );
                     }
-                    x = button.right() as f32 + 6. * d;
+                    if state.menu_button_hovered {
+                        let r = 13. * d;
+                        dc.FillRoundedRectangle(
+                            &round(rect(cx - r, cy - r, cx + r, cy + r), 6. * d),
+                            ink(p.tile_hover),
+                        );
+                    }
+                    for dx in [-5., 0., 5.] {
+                        dc.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: point(cx + dx * d, cy),
+                                radiusX: 1.5 * d,
+                                radiusY: 1.5 * d,
+                            },
+                            ink(if p.high_contrast && state.menu_button_hovered {
+                                p.highlight_text
+                            } else {
+                                p.fold_chevron
+                            }),
+                        );
+                    }
                 }
-            }
-            if state.accent_override.is_some() {
-                dc.FillRoundedRectangle(
-                    &round(
-                        rect(x, top / 2. - 7. * d, x + 3. * d, top / 2. + 7. * d),
-                        1.5 * d,
-                    ),
-                    ink(accent),
-                );
-                x += 10. * d;
-            }
-            if state.is_portal {
-                let y = top / 2.;
-                let body = round(rect(x, y - 4. * d, x + 16. * d, y + 6. * d), 1.8 * d);
-                dc.FillRoundedRectangle(
-                    &round(rect(x, y - 6. * d, x + 7. * d, y - 2. * d), 1.5 * d),
-                    ink(accent),
-                );
-                dc.FillRoundedRectangle(&body, ink(accent));
-                dc.FillRectangle(
-                    &rect(x + 2. * d, y - 2. * d, x + 14. * d, y - d),
-                    ink(highlight),
-                );
-                x += 22. * d;
-            }
-            let menu = layout.menu_button_rect;
-            let show_lock = state.locked && state.header_hovered && menu.width > 0;
-            let count_right = menu.x as f32 - if show_lock { 18. * d } else { 0. };
-            let split = count_right - 38. * d;
-            if split > x {
-                text(state.title, &title, rect(x, 0., split, top), p.text_primary);
-            }
-            if split >= x {
-                text(
-                    &state.items.len().to_string(),
-                    &count,
-                    rect(split + 4. * d, 0., count_right, top),
-                    p.text_secondary,
-                );
-            }
-            if state.header_hovered && menu.width > 0 {
-                let cx = menu.x as f32 + menu.width as f32 / 2.;
-                let cy = top / 2.;
-                if show_lock {
-                    let x = (menu.x as f32 - 9. * d).round();
-                    let y = cy.round();
-                    let brush = ink(p.fold_chevron);
-                    dc.DrawRoundedRectangle(
-                        &round(rect(x - 3. * d, y - 6. * d, x + 3. * d, y + 3. * d), 3. * d),
-                        brush,
+                let cx = (fold + w) / 2.;
+                let dy = if state.rolled_up { 2. * d } else { -2. * d };
+                for dx in [-4.5, 4.5] {
+                    dc.DrawLine(
+                        point(cx + dx * d, top / 2. - dy),
+                        point(cx, top / 2. + dy),
+                        ink(p.fold_chevron),
                         1.5 * d,
                         None,
                     );
-                    dc.FillRoundedRectangle(
-                        &round(rect(x - 5. * d, y - d, x + 5. * d, y + 6. * d), 1.5 * d),
-                        brush,
-                    );
                 }
-                if state.menu_button_hovered {
-                    let r = 13. * d;
-                    dc.FillRoundedRectangle(
-                        &round(rect(cx - r, cy - r, cx + r, cy + r), 6. * d),
-                        ink(p.tile_hover),
-                    );
-                }
-                for dx in [-5., 0., 5.] {
-                    dc.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: point(cx + dx * d, cy),
-                            radiusX: 1.5 * d,
-                            radiusY: 1.5 * d,
-                        },
-                        ink(if p.high_contrast && state.menu_button_hovered {
-                            p.highlight_text
-                        } else {
-                            p.fold_chevron
-                        }),
-                    );
-                }
-            }
-            let cx = (fold + w) / 2.;
-            let dy = if state.rolled_up { 2. * d } else { -2. * d };
-            for dx in [-4.5, 4.5] {
-                dc.DrawLine(
-                    point(cx + dx * d, top / 2. - dy),
-                    point(cx, top / 2. + dy),
-                    ink(p.fold_chevron),
-                    1.5 * d,
-                    None,
-                );
             }
             if !state.rolled_up {
                 dc.PushAxisAlignedClip(&bounds(layout.viewport), D2D1_ANTIALIAS_MODE_ALIASED);

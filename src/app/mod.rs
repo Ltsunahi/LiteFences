@@ -1357,6 +1357,7 @@ impl App {
             tray::SNAP_TO_EDGES => s.snap_to_edges = !s.snap_to_edges,
             tray::LOCK_LAYOUT => s.locked = !s.locked,
             tray::IGNORE_FULLSCREEN => s.ignore_fullscreen = !s.ignore_fullscreen,
+            tray::AUTO_HIDE_TITLES => s.auto_hide_titles = !s.auto_hide_titles,
             tray::HOVER => s.hover_unroll = !s.hover_unroll,
             tray::SEARCH => queue(Action::Search),
             tray::TOGGLE => self.toggle_quick_hide(),
@@ -1488,7 +1489,7 @@ impl App {
         }
         if matches!(
             cmd,
-            tray::SNAP_TO_EDGES | tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER
+            tray::SNAP_TO_EDGES | tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER | tray::AUTO_HIDE_TITLES
                 | 10..=12 | 20..=22 | 30..=32 | 50..=52 | 60..=63
         ) {
             self.apply_settings();

@@ -119,6 +119,7 @@ pub const PORTAL: usize = 40;
 pub const ARRANGE: usize = 41;
 pub const UNDO: usize = 42;
 pub const SEARCH: usize = 44;
+pub const AUTO_HIDE_TITLES: usize = 81;
 pub const HOVER: usize = 45;
 pub const REDO: usize = 43;
 pub const MATERIALS: [BackdropStyle; 3] = [
@@ -248,6 +249,12 @@ pub(crate) fn menu(
         item(m, SNAP_TO_EDGES, i18n::snap_to_edges(), s.snap_to_edges);
         item(m, LOCK_LAYOUT, t("锁定分区布局", "Lock Layout"), s.locked);
         item(m, HOVER, t("悬停展开", "Expand on hover"), s.hover_unroll);
+        item(
+            m,
+            AUTO_HIDE_TITLES,
+            i18n::auto_hide_titles(),
+            s.auto_hide_titles,
+        );
         item(m, NEW, t("新建分组", "New fence"), false);
         item(m, PORTAL, t("添加文件夹入口…", "Add folder portal…"), false);
         item(m, FOLD_ALL, t("全部折叠", "Fold All Fences"), false);

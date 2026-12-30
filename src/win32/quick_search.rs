@@ -301,6 +301,7 @@ impl QuickSearch {
         let mut seen = HashSet::new();
         for fence in fences {
             let (group, items) = fence.search_items();
+            let group_key = Rc::new(SearchKey::new(&group, ""));
             for item in items {
                 let path = item.path.to_string_lossy();
                 let id = groups::key(&path);
@@ -312,7 +313,7 @@ impl QuickSearch {
                         .usage
                         .get(&id)
                         .map_or((0, 0), |u| (u.count, u.last_used)),
-                    key: SearchKey::new(&item.label, &path),
+                    key: SearchKey::new(&item.label, &path).with_group(group_key.clone()),
                     custom_icon: item.custom_icon,
                     name: item.label,
                     is_offline: item.is_offline,

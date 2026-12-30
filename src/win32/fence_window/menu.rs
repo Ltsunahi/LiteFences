@@ -12,9 +12,11 @@ use windows::Win32::{
 impl Runtime {
     pub(super) fn menu(&self, x: i32, y: i32, anchor: Option<POINT>) {
         self.state.borrow_mut().menu_active = true;
+        self.set_fence_hovered(true);
         self.hover(false);
         self.show_menu(x, y, anchor);
         self.state.borrow_mut().menu_active = false;
+        self.set_fence_hovered(self.inside());
         self.hover(false);
     }
     fn show_menu(&self, x: i32, y: i32, anchor: Option<POINT>) {

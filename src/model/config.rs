@@ -62,6 +62,8 @@ pub struct SettingsSection {
     pub theme_mode: ThemeMode,
     #[serde(default = "default_true")]
     pub hover_unroll: bool,
+    #[serde(default)]
+    pub auto_hide_titles: bool,
     pub double_click_hide: bool,
     pub snap_to_edges: bool,
     pub snap_distance: i32,
@@ -97,6 +99,7 @@ impl Default for SettingsSection {
             backdrop: BackdropStyle::default(),
             theme_mode: ThemeMode::default(),
             hover_unroll: true,
+            auto_hide_titles: false,
             double_click_hide: true,
             snap_to_edges: true,
             snap_distance: 12,
@@ -321,6 +324,12 @@ mod tests {
     const LEGACY: &str = include_str!("fixtures/config.json");
 
     #[test]
+    fn legacy_titles_remain_visible() {
+        let config: Config = serde_json::from_str(LEGACY).unwrap();
+        assert!(!config.settings.auto_hide_titles);
+    }
+
+    #[test]
     fn legacy_missing_fields() {
         // 原样提取自 v0.3.9 的 store.rs 测试（e7ec3d1）。
         let c: Config = serde_json::from_str(include_str!("fixtures/v0.3.9-items.json")).unwrap();
@@ -407,6 +416,7 @@ mod tests {
             "backdrop",
             "theme_mode",
             "hover_unroll",
+            "auto_hide_titles",
             "double_click_hide",
             "snap_to_edges",
             "snap_distance",

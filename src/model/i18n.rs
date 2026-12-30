@@ -7,6 +7,10 @@ pub fn double_click_hide() -> &'static str {
     t("双击桌面空白隐藏", "Double-Click Desktop to Hide")
 }
 
+pub fn auto_hide_titles() -> &'static str {
+    t("空闲时隐藏标题栏", "Hide Titles When Idle")
+}
+
 pub fn snap_to_edges() -> &'static str {
     t("吸附边缘与分区", "Snap to Edges")
 }
@@ -29,8 +33,8 @@ pub fn clear_history() -> &'static str {
 
 pub fn quick_search_hint() -> &'static str {
     t(
-        "常用和最近使用 · 搜索名称、拼音或扩展名",
-        "Frequent and recent · Search by name, pinyin, or extension",
+        "常用和最近使用 · 搜索名称、分组、拼音或扩展名",
+        "Frequent and recent · Search by name, group, pinyin, or extension",
     )
 }
 
