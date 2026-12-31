@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::i18n::{self, t};
 use crate::model::{
-    config::{BackdropStyle, Config},
+    config::Config,
     groups,
     layout::quick_search_scale,
     rules::{SearchKey, disambiguate_labels, quick_matches},
@@ -42,7 +42,11 @@ pub(super) fn row_bounds(index: usize, width: f32, scale: f32) -> [f32; 4] {
 }
 
 fn search_palette(config: &Config) -> FluentPalette {
-    theme::resolve_palette_for_backdrop(config.settings.theme_mode, 0.92, BackdropStyle::Acrylic)
+    theme::resolve_palette_for_backdrop(
+        config.settings.theme_mode,
+        config.settings.fence_opacity.clamp(0.45, 1.0),
+        config.settings.backdrop,
+    )
 }
 
 const UPDATE: u32 = WM_APP + 5;
@@ -329,7 +333,7 @@ impl QuickSearch {
         self.palette = search_palette(config);
         dwm::apply_window_material(
             NativeWindow(self.window.hwnd),
-            BackdropStyle::Acrylic,
+            config.settings.backdrop,
             &self.palette,
             None,
         );

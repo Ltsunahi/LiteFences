@@ -514,6 +514,33 @@ impl FenceSurface {
         }
     }
 
+    fn draw_label(
+        &self,
+        s: &str,
+        font: &IDWriteTextFormat,
+        r: D2D_RECT_F,
+        c: ColorRgba,
+        shadow: Option<(f32, ColorRgba)>,
+    ) {
+        let utf16 = s.encode_utf16().collect::<Vec<_>>();
+        // SAFETY: 字符缓冲区和矩形在同步绘制期间有效，画刷属于当前设备。
+        let draw = |bounds: D2D_RECT_F, tint| unsafe {
+            self.brush.SetColor(&color(tint));
+            self.dc.DrawText(
+                &utf16,
+                font,
+                &bounds,
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        };
+        if let Some((d, shade)) = shadow {
+            draw(rect(r.left, r.top + d, r.right, r.bottom + d), shade);
+        }
+        draw(r, c);
+    }
+
     pub(super) fn render_search(
         &mut self,
         input: SearchInput<'_>,
@@ -545,18 +572,12 @@ impl FenceSurface {
                 loader(path, row.custom_icon.as_deref())
             })?;
         }
-        let (surface, border) = if p.high_contrast {
-            (p.surface_tint, p.border)
-        } else if p.is_dark {
-            (
-                ColorRgba::rgb(28, 28, 32).with_alpha(0.95),
-                ColorRgba::rgb(255, 255, 255).with_alpha(0.14),
-            )
+        self.prepare_glass(p)?;
+        let glass = self.glass.is_some();
+        let surface = if glass {
+            p.surface_tint.with_alpha(p.surface_tint.a.max(0.32))
         } else {
-            (
-                ColorRgba::rgb(248, 248, 252).with_alpha(0.96),
-                ColorRgba::rgb(0, 0, 0).with_alpha(0.12),
-            )
+            p.surface_tint
         };
         let dc = &self.dc;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -567,23 +588,43 @@ impl FenceSurface {
                 &self.brush
             };
             let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
-                dc.DrawText(
-                    &s.encode_utf16().collect::<Vec<_>>(),
-                    font,
-                    &r,
-                    ink(c),
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
+                self.draw_label(s, font, r, c, glass.then(|| (d, glass_shadow(p, c))));
+            };
+            let pill = |bounds: D2D_RECT_F, radius, fill| {
+                let shape = round(
+                    bounds,
+                    if glass {
+                        (bounds.bottom - bounds.top) * 0.5
+                    } else {
+                        radius * d
+                    },
                 );
+                dc.FillRoundedRectangle(&shape, ink(fill));
+                if glass {
+                    dc.DrawRoundedRectangle(&shape, ink(p.glass_pill_border), 0.85 * d, None);
+                }
+                shape
             };
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
 
             dc.FillRectangle(&rect(0., 0., w, h), ink(surface));
-            let field = round(rect(10. * d, 10. * d, w - 10. * d, 54. * d), 7. * d);
-            dc.FillRoundedRectangle(&field, ink(p.search_field()));
-            dc.DrawRoundedRectangle(&field, ink(border), 1., None);
-            dc.FillRectangle(&rect(15. * d, 52. * d, w - 15. * d, 54. * d), ink(p.accent));
+            if let Some(g) = &self.glass {
+                dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
+            }
+            let field = pill(
+                rect(10. * d, 10. * d, w - 10. * d, 54. * d),
+                7.,
+                p.header_tint,
+            );
+            if !glass {
+                dc.DrawRoundedRectangle(&field, ink(p.border), d, None);
+            }
+            let inset = field.rect.left + field.radiusX;
+            dc.FillRoundedRectangle(
+                &round(rect(inset, 52. * d, w - inset, 54. * d), d),
+                ink(p.accent),
+            );
             let point = |x, y| {
                 let mut v = D2D1_ELLIPSE::default().point;
                 v.X = x;
@@ -603,6 +644,14 @@ impl FenceSurface {
                         hit.top + hit.height,
                     ),
                     ink(p.accent.with_alpha(0.35)),
+                );
+            }
+            if glass && !input.query.is_empty() {
+                dc.DrawTextLayout(
+                    point(layout.origin, 20. * d),
+                    &layout.text,
+                    ink(glass_shadow(p, p.text_primary)),
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
             }
             dc.DrawTextLayout(
@@ -652,15 +701,11 @@ impl FenceSurface {
             for (i, row) in rows.iter().enumerate() {
                 let [left, y, right, bottom] = super::quick_search::row_bounds(i, w, d);
                 if i == selected {
-                    self.pill(
-                        round(rect(left, y, right, bottom), 6. * d),
-                        p.tile_selected,
-                        p,
-                        d,
-                    );
+                    pill(rect(left, y, right, bottom), 6., p.tile_selected);
+                    let bar = if glass { 15. } else { 10. } * d;
                     dc.FillRoundedRectangle(
                         &round(
-                            rect(10. * d, y + 12. * d, 13. * d, bottom - 12. * d),
+                            rect(bar, y + 12. * d, bar + 3. * d, bottom - 12. * d),
                             1.5 * d,
                         ),
                         ink(p.accent),
@@ -695,9 +740,10 @@ impl FenceSurface {
                     rect(68. * d, y, x - 12. * d, bottom),
                     p.item_text(i == selected, opacity),
                 );
-                dc.FillRoundedRectangle(
-                    &round(rect(x, y + 11. * d, w - 21. * d, bottom - 11. * d), 6. * d),
-                    ink(p.tile_hover),
+                pill(
+                    rect(x, y + 11. * d, w - 21. * d, bottom - 11. * d),
+                    6.,
+                    p.tile_hover,
                 );
                 if let Some(accent) = row.accent {
                     dc.FillEllipse(
@@ -720,13 +766,17 @@ impl FenceSurface {
                     },
                 );
             }
-            let inset = 0.5 * d;
-            dc.DrawRoundedRectangle(
-                &round(rect(inset, inset, w - inset, h - inset), 8. * d),
-                ink(border),
-                d,
-                None,
-            );
+            if glass {
+                self.glass_rim(w, h, d);
+            } else {
+                let inset = 0.5 * d;
+                dc.DrawRoundedRectangle(
+                    &round(rect(inset, inset, w - inset, h - inset), 8. * d),
+                    ink(p.border),
+                    d,
+                    None,
+                );
+            }
             dc.EndDraw(None, None)?;
             self.chain.Present(1, DXGI_PRESENT(0)).ok()
         }
@@ -773,26 +823,8 @@ impl FenceSurface {
             };
             let text =
                 |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c: ColorRgba, shadow: bool| {
-                    let utf16 = s.encode_utf16().collect::<Vec<_>>();
-                    let draw = |bounds: D2D_RECT_F, color| {
-                        dc.DrawText(
-                            &utf16,
-                            font,
-                            &bounds,
-                            ink(color),
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    };
-                    if shadow && p.liquid_glass && !p.high_contrast {
-                        let shade = if p.is_dark {
-                            ColorRgba::rgb(0, 0, 0).with_alpha(0.42 * c.a)
-                        } else {
-                            ColorRgba::rgb(255, 255, 255).with_alpha(0.55 * c.a)
-                        };
-                        draw(rect(r.left, r.top + d, r.right, r.bottom + d), shade);
-                    }
-                    draw(r, c);
+                    let shade = (shadow && self.glass.is_some()).then(|| (d, glass_shadow(p, c)));
+                    self.draw_label(s, font, r, c, shade);
                 };
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
@@ -1139,6 +1171,14 @@ fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
 fn bounds(r: RectI) -> D2D_RECT_F {
     rect(r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32)
 }
+fn glass_shadow(p: &FluentPalette, c: ColorRgba) -> ColorRgba {
+    if p.is_dark {
+        ColorRgba::rgb(0, 0, 0).with_alpha(0.42 * c.a)
+    } else {
+        ColorRgba::rgb(255, 255, 255).with_alpha(0.55 * c.a)
+    }
+}
+
 fn round(rect: D2D_RECT_F, r: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
         rect,
