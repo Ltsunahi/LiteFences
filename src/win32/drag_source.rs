@@ -1,6 +1,6 @@
 use super::to_wide;
 use crate::model::drag::{DragDecision, drag_decision};
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 use windows::{
     Win32::{
         Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, S_OK},
@@ -18,13 +18,18 @@ use windows::{
 };
 
 #[windows_core::implement(IDropSource)]
-struct DropSource;
+struct DropSource {
+    released: Rc<Cell<bool>>,
+}
 
 impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, escape_pressed: BOOL, key_state: MODIFIERKEYS_FLAGS) -> HRESULT {
         match drag_decision(escape_pressed.as_bool(), key_state.contains(MK_LBUTTON)) {
             DragDecision::Continue => S_OK,
-            DragDecision::Drop => DRAGDROP_S_DROP,
+            DragDecision::Drop => {
+                self.released.set(true);
+                DRAGDROP_S_DROP
+            }
             DragDecision::Cancel => DRAGDROP_S_CANCEL,
         }
     }
@@ -45,8 +50,7 @@ impl Drop for Pidls {
     }
 }
 
-/// 在已初始化 OLE 的窗口线程调用，进入模态循环前须释放窗口状态借用。
-pub fn start_file_drag(paths: &[PathBuf]) -> Option<DROPEFFECT> {
+fn file_data(paths: &[PathBuf]) -> Option<IDataObject> {
     let mut pidls = Pidls(Vec::with_capacity(paths.len()));
     for path in paths.iter().filter(|p| p.exists()) {
         let wide = to_wide(path);
@@ -69,7 +73,23 @@ pub fn start_file_drag(paths: &[PathBuf]) -> Option<DROPEFFECT> {
             .BindToHandler::<_, IDataObject>(None, &BHID_DataObject)
             .ok()?
     };
-    let drop_source: IDropSource = DropSource.into();
+    Some(data_object)
+}
+
+pub enum DragError {
+    Setup,
+    Cancelled,
+    Ole(HRESULT),
+}
+
+/// 仅在松开鼠标且没有目标接收时返回 Ok(None)，取消和初始化失败不触发桌面操作。
+pub fn start_file_drag(paths: &[PathBuf]) -> Result<Option<DROPEFFECT>, DragError> {
+    let data_object = file_data(paths).ok_or(DragError::Setup)?;
+    let released = Rc::new(Cell::new(false));
+    let drop_source: IDropSource = DropSource {
+        released: released.clone(),
+    }
+    .into();
     let mut effect = DROPEFFECT_NONE;
     // SAFETY: OLE STA 上两个接口和输出参数在整个嵌套消息循环期间有效。
     let status = unsafe {
@@ -80,5 +100,11 @@ pub fn start_file_drag(paths: &[PathBuf]) -> Option<DROPEFFECT> {
             &mut effect,
         )
     };
-    (status == DRAGDROP_S_DROP).then_some(effect)
+    if status != DRAGDROP_S_DROP && status != DRAGDROP_S_CANCEL {
+        return Err(DragError::Ole(status));
+    }
+    if !released.get() {
+        return Err(DragError::Cancelled);
+    }
+    Ok((status == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE).then_some(effect))
 }

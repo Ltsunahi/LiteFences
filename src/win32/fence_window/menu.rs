@@ -86,7 +86,8 @@ impl Runtime {
                 t("打开文件所在位置", "Open file location"),
                 t("复制路径", "Copy paths"),
                 t("属性", "Properties"),
-                t("从分组移除", "Remove from fence"),
+                i18n::hide_from_fence(),
+                i18n::move_to_recycle_bin(),
             ]
         } else {
             &[fold, t("重命名分组…", "Rename fence…")]
@@ -151,11 +152,11 @@ impl Runtime {
             {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 for (cmd, label) in [
-                    (7, t("重命名…", "Rename...")),
-                    (8, t("更换图标…", "Change Icon...")),
-                    (9, t("恢复默认图标", "Reset Default Icon")),
+                    (8, t("重命名…", "Rename...")),
+                    (9, t("更换图标…", "Change Icon...")),
+                    (10, t("恢复默认图标", "Reset Default Icon")),
                 ] {
-                    if cmd != 9 || tile.custom_icon.is_some() {
+                    if cmd != 10 || tile.custom_icon.is_some() {
                         let _ = AppendMenuW(
                             menu,
                             MF_STRING,
@@ -311,9 +312,10 @@ impl Runtime {
                 4 => (self.emit)(FenceEvent::CopyPaths(paths)),
                 5 => (self.emit)(FenceEvent::ShowProperties(item.path)),
                 6 => (self.emit)(FenceEvent::RemoveItems(id, paths)),
-                7 => (self.emit)(FenceEvent::RenameItem(id, item.path)),
-                8 => (self.emit)(FenceEvent::ChangeIcon(id, item.path)),
-                9 => (self.emit)(FenceEvent::ResetIcon(item.path)),
+                7 => (self.emit)(FenceEvent::DeleteItems(id, paths, false)),
+                8 => (self.emit)(FenceEvent::RenameItem(id, item.path)),
+                9 => (self.emit)(FenceEvent::ChangeIcon(id, item.path)),
+                10 => (self.emit)(FenceEvent::ResetIcon(item.path)),
                 value if !portal && value >= NEW_GROUP as i32 => {
                     let paths = paths
                         .iter()

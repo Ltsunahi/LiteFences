@@ -126,6 +126,8 @@ pub enum FenceEvent {
     AddFiles(usize),
     Dropped(usize, Vec<PathBuf>),
     RemoveItems(usize, Vec<PathBuf>),
+    DeleteItems(usize, Vec<PathBuf>, bool),
+    DropToDesktop(usize, Vec<PathBuf>, (i32, i32)),
     EnterDirectory(usize, PathBuf),
     GoUp(usize),
     OpenPortalFolder(usize),
@@ -1235,6 +1237,7 @@ impl Runtime {
             return;
         }
         let tile = press.tile;
+        let id = s.spec.id;
         let target = WINDOWS.with_borrow(|all| all.get(&(hit.0 as isize)).and_then(Weak::upgrade));
         if !release && target.is_none() {
             let paths = dragged_tiles(&tile, &s.selected_tiles)
@@ -1245,12 +1248,11 @@ impl Runtime {
             s.press = None;
             s.drag = None;
             drop(s);
-            self.handoff_drag(&paths);
+            self.handoff_drag(id, &paths);
             return;
         }
         // 入口和锁定分组允许拖出文件，但不改变分组或排序。
         let internal = !s.spec.is_portal && !s.spec.settings.locked;
-        let id = s.spec.id;
         let insertion = match s.layout.hit_test(x, y) {
             HitTarget::Tile(i)
                 if internal && hit == self.hwnd && !s.selected_tiles.contains(&i) =>
@@ -1303,7 +1305,7 @@ impl Runtime {
         WINDOWS.with_borrow(|all| all.values().filter_map(Weak::upgrade).collect())
     }
 
-    fn handoff_drag(&self, paths: &[PathBuf]) {
+    fn handoff_drag(&self, id: usize, paths: &[PathBuf]) {
         for rt in Self::windows() {
             if !rt.alive.get() {
                 continue;
@@ -1329,7 +1331,22 @@ impl Runtime {
         }
         // 释放捕获会同步回调，OLE 还会运行嵌套消息循环，此处已释放全部借用。
         self.release_capture();
-        let _ = drag_source::start_file_drag(paths);
+        if !matches!(drag_source::start_file_drag(paths), Ok(None)) || !self.alive.get() {
+            return;
+        }
+        let mut pt = POINT::default();
+        // SAFETY: 使用有效的屏幕坐标输出指针，仅查询命中窗口的句柄。
+        let hit = unsafe {
+            if GetCursorPos(&mut pt).is_err() {
+                return;
+            }
+            WindowFromPoint(pt)
+        };
+        if !WINDOWS.with_borrow(|all| all.contains_key(&(hit.0 as isize)))
+            && desktop_host::is_point_on_empty_desktop(pt.x, pt.y)
+        {
+            (self.emit)(FenceEvent::DropToDesktop(id, paths.to_vec(), (pt.x, pt.y)));
+        }
     }
 
     fn highlight(target: Option<HWND>) {
@@ -1504,8 +1521,11 @@ impl Runtime {
             VK_C if ctrl && shift => FenceEvent::FoldAll(true),
             VK_E if ctrl && shift => FenceEvent::FoldAll(false),
             VK_C if ctrl && current.is_some() => FenceEvent::CopyPaths(paths().collect()),
-            VK_DELETE if !portal && current.is_some() => {
-                FenceEvent::RemoveItems(id, paths().collect())
+            VK_DELETE if current.is_some() => {
+                if repeated {
+                    return true;
+                }
+                FenceEvent::DeleteItems(id, paths().collect(), shift)
             }
             VK_RETURN if !ctrl && !shift && s.selected_tiles.len() > 1 => {
                 // 长按回车时只打开一批。
@@ -1659,10 +1679,18 @@ impl Runtime {
         }
     }
     fn click(&self, x: i32, y: i32, double: bool) {
+        let target = self.state.borrow().layout.hit_test(x, y);
+        // SAFETY: 用户点击本线程窗口，已释放状态借用，允许激活和焦点消息同步回调。
+        unsafe {
+            if matches!(target, HitTarget::Tile(_)) && GetForegroundWindow() != self.hwnd {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+            let _ = SetFocus(Some(self.hwnd));
+        }
         let mut s = self.state.borrow_mut();
         s.typeahead.clear();
         let id = s.spec.id;
-        match s.layout.hit_test(x, y) {
+        match target {
             HitTarget::Header if s.over_back(x, y) => {
                 drop(s);
                 if !double {
@@ -2020,10 +2048,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_SYSKEYDOWN if w.0 == VK_F10.0 as usize && rt.key_down(VK_F10, false) => {}
         WM_KEYDOWN if rt.key_down(VIRTUAL_KEY(w.0 as u16), l.0 & (1 << 30) != 0) => {}
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            // SAFETY: 仅用户点击时将焦点交给本线程的分组窗口。
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-            }
             rt.click(x, y, msg == WM_LBUTTONDBLCLK);
         }
         WM_CANCELMODE => {

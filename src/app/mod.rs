@@ -1280,6 +1280,61 @@ impl App {
                 };
                 self.record_geometry(id, bounds, false);
             }
+            DeleteItems(id, paths, permanent) => {
+                let (mut missing, existing): (Vec<_>, Vec<_>) = paths
+                    .into_iter()
+                    .partition(|p| matches!(p.try_exists(), Ok(false)));
+                if !existing.is_empty() {
+                    shell::delete_to_recycle_bin(
+                        windows::Win32::Foundation::HWND(self.hwnd),
+                        &existing,
+                        permanent,
+                    );
+                    // 取消或失败时可能已删除部分文件，无法确认的路径保留引用。
+                    missing.extend(
+                        existing
+                            .into_iter()
+                            .filter(|p| matches!(p.try_exists(), Ok(false))),
+                    );
+                }
+                if !missing.is_empty() {
+                    if id < n {
+                        for p in missing {
+                            groups::remove(&mut self.config, &p.to_string_lossy(), false);
+                        }
+                        self.save();
+                    }
+                    self.refresh()?;
+                }
+            }
+            DropToDesktop(id, paths, (x, y)) => {
+                if id < n {
+                    if self.config.settings.locked || paths.is_empty() {
+                        return Ok(());
+                    }
+                    let paths = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>();
+                    let before = self.config.clone();
+                    if groups::detach_to_desktop(
+                        &mut self.config,
+                        id,
+                        &paths,
+                        (x, y),
+                        host::work_area_at_point(x, y),
+                    ) {
+                        self.undo.push((before, self.revision));
+                        self.rebuild()?;
+                    }
+                } else if id - n < self.config.portals.len() && !paths.is_empty() {
+                    shell::copy_files_to_desktop(
+                        windows::Win32::Foundation::HWND(self.hwnd),
+                        &paths,
+                    );
+                    self.refresh()?;
+                }
+            }
             RemoveItems(id, paths) if id < n => {
                 self.undo.push((self.config.clone(), self.revision));
                 for p in paths {

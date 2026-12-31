@@ -4,6 +4,7 @@ use crate::model::{
     icon_pixels::{
         is_corner_icon, is_framed_small_icon, needs_premultiply, resample_bgra_premultiplied,
     },
+    shell_paths::path_list,
 };
 use std::{
     collections::HashSet,
@@ -18,7 +19,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::SIZE,
+        Foundation::{HWND, SIZE},
         Graphics::Gdi::*,
         Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM},
         System::Com::CoTaskMemFree,
@@ -47,6 +48,63 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
         CoTaskMemFree(Some(ptr.0.cast()));
         Some(path.into())
     }
+}
+
+fn file_operation(
+    owner: HWND,
+    paths: &[PathBuf],
+    action: u32,
+    flags: FILEOPERATION_FLAGS,
+    dest: Option<&Path>,
+) -> bool {
+    let existing = paths.iter().filter(|p| p.is_absolute() && p.exists());
+    let Some(from) = path_list(existing.map(|p| p.as_os_str().encode_wide())) else {
+        return false;
+    };
+    let to = match dest {
+        Some(dir) => {
+            let Some(buf) = path_list([dir.as_os_str().encode_wide()]) else {
+                return false;
+            };
+            Some(buf)
+        }
+        None => None,
+    };
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: owner,
+        wFunc: action,
+        pFrom: PCWSTR(from.as_ptr()),
+        pTo: to
+            .as_ref()
+            .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr())),
+        fFlags: flags.0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: 两个路径列表均以双零结束，缓冲区和输出结构在同步调用期间有效。
+    let res = unsafe { SHFileOperationW(&mut op) };
+    res == 0 && !op.fAnyOperationsAborted.as_bool()
+}
+
+pub fn delete_to_recycle_bin(owner: HWND, paths: &[PathBuf], permanent: bool) -> bool {
+    let flags = if permanent {
+        FOF_WANTNUKEWARNING
+    } else {
+        FOF_ALLOWUNDO | FOF_WANTNUKEWARNING
+    };
+    file_operation(owner, paths, FO_DELETE, flags, None)
+}
+
+pub fn copy_files_to_desktop(owner: HWND, paths: &[PathBuf]) -> bool {
+    let Some(dir) = known_folder(&FOLDERID_Desktop) else {
+        return false;
+    };
+    file_operation(
+        owner,
+        paths,
+        FO_COPY,
+        FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION,
+        Some(&dir),
+    )
 }
 
 pub(super) fn desktop_dirs() -> impl Iterator<Item = PathBuf> {

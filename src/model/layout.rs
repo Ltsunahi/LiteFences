@@ -146,8 +146,17 @@ fn tile_metrics(width: i32, dpi: u32, density: Density) -> (i32, i32) {
     )
 }
 
+fn column_stride(gap: i32, dpi: u32, density: Density) -> i32 {
+    pixels(82. * density.scale(), dpi) + gap
+}
+
+pub(super) fn compact_width(count: usize, dpi: u32, density: Density) -> i32 {
+    let gap = pixels(6., dpi);
+    gap + count.min(4) as i32 * column_stride(gap, dpi, density)
+}
+
 fn tile_columns(width: i32, gap: i32, dpi: u32, density: Density) -> usize {
-    ((width - gap) / (pixels(82. * density.scale(), dpi) + gap)).max(1) as usize
+    ((width - gap) / column_stride(gap, dpi, density)).max(1) as usize
 }
 
 fn content_height_limit(area: RectI, dpi: u32) -> i32 {

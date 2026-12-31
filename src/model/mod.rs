@@ -10,6 +10,8 @@ pub(crate) mod icon_pixels;
 pub mod layout;
 pub mod rules;
 pub mod settings;
+#[cfg(any(windows, test))]
+pub(crate) mod shell_paths;
 pub mod snapshots;
 pub mod topology;
 pub mod undo;

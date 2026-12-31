@@ -3,6 +3,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const LANGUAGES: [&str; 3] = ["auto", "zh", "en"];
 static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
+pub fn move_to_recycle_bin() -> &'static str {
+    t("移至回收站 (Delete)", "Move to Recycle Bin (Delete)")
+}
+
+pub fn hide_from_fence() -> &'static str {
+    t("从面板移除/隐藏", "Hide from Fence")
+}
+
 pub fn settings() -> &'static str {
     t("设置…", "Settings...")
 }

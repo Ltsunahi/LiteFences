@@ -1,7 +1,7 @@
 use super::rules::{Item, SortMode, sort_items};
 use super::{
     config::*,
-    layout::{Density, RectI, auto_place_fences, auto_place_fences_sized},
+    layout::{self, Density, RectI, auto_place_fences, auto_place_fences_sized},
     rules::matches_rules,
 };
 use std::collections::{HashMap, HashSet};
@@ -383,6 +383,113 @@ pub fn group_accent_color(key: Option<&str>) -> Option<(u8, u8, u8)> {
         "cyan" => (0, 167, 190),
         _ => return None,
     })
+}
+
+pub fn detach_to_desktop(
+    c: &mut Config,
+    source: usize,
+    paths: &[String],
+    (x, y): (i32, i32),
+    (area, dpi): (RectI, u32),
+) -> bool {
+    if c.settings.locked
+        || source >= c.groups.len()
+        || paths.is_empty()
+        || paths.iter().any(String::is_empty)
+    {
+        return false;
+    }
+    let base = match paths {
+        [path] => c
+            .items
+            .iter()
+            .find(|item| key(&item.path) == key(path))
+            .map(label)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path)),
+        _ => super::i18n::t("桌面", "Desktop"),
+    };
+    let mut name = base.to_owned();
+    let mut suffix = 2;
+    while c.groups.iter().any(|g| g.name == name) {
+        name = format!("{base} ({suffix})");
+        suffix += 1;
+    }
+    let density = Density::from_str_lossy(&c.settings.density);
+    let width = layout::compact_width(paths.len(), dpi, density);
+    let mut bounds = layout::fit_bounds_to_items(
+        FenceBounds {
+            width,
+            ..Default::default()
+        },
+        paths.len(),
+        area,
+        dpi,
+        density,
+    );
+    bounds.x = x.saturating_sub(bounds.width / 2);
+    bounds.y = y.saturating_sub(bounds.height / 2);
+    let mut group = new_group(name);
+    group.bounds = Some(layout::clamp_bounds(bounds, area, 1, 1));
+    let target = c.groups.len();
+    c.groups.push(group);
+    move_to_group(c, target, paths)
+}
+
+#[test]
+fn detach_preserves_label_and_clamps_to_drop_monitor() {
+    let mut c = Config::default();
+    let path = "C:/a.txt".to_owned();
+    let mut source = new_group("资料".into());
+    source.paths = vec![path.clone(), "C:/b.txt".into()];
+    c.groups = vec![source];
+    c.items.push(ItemEntry {
+        path: path.clone(),
+        name: "资料".into(),
+        icon: None,
+    });
+    let area = RectI {
+        x: -1600,
+        y: 0,
+        width: 1600,
+        height: 900,
+    };
+    let paths = [path];
+    c.settings.locked = true;
+    assert!(!detach_to_desktop(
+        &mut c,
+        0,
+        &paths,
+        (-1, 899),
+        (area, 144)
+    ));
+    c.settings.locked = false;
+    assert!(!detach_to_desktop(&mut c, 0, &[], (-1, 899), (area, 144)));
+    assert!(detach_to_desktop(&mut c, 0, &paths, (-1, 899), (area, 144)));
+    let [from, to] = c.groups.as_slice() else {
+        panic!("应有两个分组")
+    };
+    assert_eq!(from.paths, ["C:/b.txt"]);
+    assert_eq!(to.paths, paths);
+    assert_eq!(to.name, "资料 (2)");
+    let Some(bounds) = to.bounds else {
+        panic!("缺少位置")
+    };
+    assert_eq!(
+        (bounds.x + bounds.width, bounds.y + bounds.height),
+        (0, 900)
+    );
+    assert!(detach_to_desktop(
+        &mut c,
+        0,
+        &["C:/b.txt".into(), "C:/c.txt".into()],
+        (-800, 450),
+        (area, 96)
+    ));
+    let Some(b) = c.groups.last().and_then(|g| g.bounds) else {
+        panic!("缺少位置")
+    };
+    assert_eq!((b.x + b.width / 2, b.y + b.height / 2), (-800, 450));
 }
 
 pub fn move_to_group(c: &mut Config, target: usize, paths: &[String]) -> bool {
