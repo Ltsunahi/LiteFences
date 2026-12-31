@@ -95,7 +95,17 @@
                   Impersonate="yes"
                   Return="ignore" />
 
+    <CustomAction Id="RemoveAutostartTask"
+                  Directory="SystemFolder"
+                  ExeCommand="schtasks.exe /Delete /TN LiteFencesDesktop /F"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
     <InstallExecuteSequence>
+      <Custom Action="RemoveAutostartTask"
+              Before="RemoveAutostartValue"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveAutostartValue"
               Before="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />

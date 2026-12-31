@@ -17,6 +17,20 @@ pub mod watcher;
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
+fn system_directory() -> std::io::Result<std::path::PathBuf> {
+    use std::{io, path::PathBuf};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buf = [0u16; 512];
+    // SAFETY: 提供可写的系统目录缓冲区，长度以宽字符计。
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return Err(io::Error::other("无法定位系统目录"));
+    }
+    let system = PathBuf::from(String::from_utf16_lossy(buf.get(..len).unwrap_or_default()));
+    Ok(system)
+}
+
 pub fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }

@@ -1,10 +1,21 @@
 use super::{theme, to_wide};
+use crate::model::autostart::build_autostart_task_xml;
 use crate::model::i18n::{self, t};
 use crate::model::{config::*, layout::Density};
-use std::ptr::{null, null_mut};
+use std::{
+    cell::Cell,
+    ffi::OsStr,
+    fs::{self, File},
+    io::Write,
+    os::windows::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+    ptr::{null, null_mut},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use windows_sys::Win32::{
     Foundation::*,
-    System::{LibraryLoader::GetModuleHandleW, Registry::*},
+    System::{LibraryLoader::GetModuleHandleW, Registry::*, Threading::CREATE_NO_WINDOW},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
@@ -47,7 +58,111 @@ pub fn remove(hwnd: HWND) {
 }
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "LiteFencesDesktop";
+
+thread_local! {
+    // 托盘和设置共用 UI 线程，打开菜单时无需重复启动 schtasks。
+    static SCHEDULED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn run_schtasks(args: &[&OsStr]) -> bool {
+    let Ok(system) = super::system_directory() else {
+        return false;
+    };
+    Command::new(system.join("schtasks.exe"))
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn has_scheduled_autostart() -> bool {
+    if let Some(enabled) = SCHEDULED.get() {
+        return enabled;
+    }
+    let enabled = run_schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), OsStr::new(NAME)]);
+    SCHEDULED.set(Some(enabled));
+    enabled
+}
+
+fn create_logon_task(exe: &str) -> bool {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("{NAME}-{}-{stamp}.xml", std::process::id()));
+    let Ok(mut file) = File::create_new(&path) else {
+        return false;
+    };
+    // UTF-16LE 字节序标记与 XML 声明一致，保留非 ASCII 安装路径。
+    let xml = build_autostart_task_xml(exe);
+    let bytes: Vec<_> = std::iter::once(0xfeff)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let written = file.write_all(&bytes).is_ok();
+    drop(file);
+    let created = written
+        && run_schtasks(&[
+            OsStr::new("/Create"),
+            OsStr::new("/F"),
+            OsStr::new("/TN"),
+            OsStr::new(NAME),
+            OsStr::new("/XML"),
+            path.as_os_str(),
+        ]);
+    if fs::remove_file(path).is_err() {
+        crate::app::log("无法清理开机启动任务临时文件");
+    }
+    created
+}
+
 pub fn is_autostart_enabled() -> bool {
+    has_scheduled_autostart() || has_run_key_autostart()
+}
+
+pub fn set_autostart(enabled: bool) -> bool {
+    SCHEDULED.set(None);
+    if !enabled {
+        let deleted = run_schtasks(&[
+            OsStr::new("/Delete"),
+            OsStr::new("/F"),
+            OsStr::new("/TN"),
+            OsStr::new(NAME),
+        ]);
+        if deleted {
+            SCHEDULED.set(Some(false));
+        }
+        // 删除失败可能表示任务已不存在，也可能是权限不足，重新查询确认。
+        let removed = remove_run_key_autostart();
+        return !is_autostart_enabled() && removed;
+    }
+    let Ok(path) = std::env::current_exe() else {
+        return false;
+    };
+    if path.to_str().is_some_and(create_logon_task) {
+        SCHEDULED.set(Some(true));
+        if !remove_run_key_autostart() {
+            crate::app::log("登录任务已创建，但旧版开机启动项清理失败");
+        }
+        return true;
+    }
+    // 创建失败时旧任务仍可能存在，不能直接缓存为已关闭。
+    has_scheduled_autostart();
+    write_run_key_autostart(&path)
+}
+
+pub(crate) fn migrate_autostart() {
+    SCHEDULED.set(None);
+    // 按值名兼容新旧文件名，并在安装目录变更后刷新已有任务。
+    if (has_run_key_autostart() || has_scheduled_autostart()) && !set_autostart(true) {
+        crate::app::log("开机启动迁移失败");
+    }
+}
+
+fn has_run_key_autostart() -> bool {
     // SAFETY: 仅查询字符串值是否存在，不读取数据。
     unsafe {
         RegGetValueW(
@@ -61,18 +176,24 @@ pub fn is_autostart_enabled() -> bool {
         ) == ERROR_SUCCESS
     }
 }
-pub fn set_autostart(enabled: bool) -> bool {
+fn remove_run_key_autostart() -> bool {
+    // SAFETY: 两个以零结尾的字符串在调用期间有效，仅删除本程序的命名值。
+    let result = unsafe {
+        RegDeleteKeyValueW(
+            HKEY_CURRENT_USER,
+            to_wide(RUN).as_ptr(),
+            to_wide(NAME).as_ptr(),
+        )
+    };
+    matches!(
+        result,
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND
+    )
+}
+
+fn write_run_key_autostart(path: &Path) -> bool {
     let key = to_wide(RUN);
     let name = to_wide(NAME);
-    if !enabled {
-        // SAFETY: 仅删除本程序的命名值。
-        return unsafe {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) == ERROR_SUCCESS
-        };
-    }
-    let Ok(path) = std::env::current_exe() else {
-        return false;
-    };
     let mut command = std::ffi::OsString::from("\"");
     command.push(path);
     command.push("\"");
@@ -483,35 +604,5 @@ pub(crate) fn menu(
         DestroyMenu(m);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         cmd as usize
-    }
-}
-
-// MSI 升级保留 Run 值，只迁移同目录、未带额外参数的旧版路径。
-pub(crate) fn migrate_autostart() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let old = exe.with_file_name("LiteFencesDesktop.exe");
-    let mut data = vec![0u16; to_wide(&old).len() + 2];
-    let mut size = (data.len() * 2) as u32;
-    // SAFETY: 输出缓冲区按字节注明容量，调用完成后再解析字符串。
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            to_wide(RUN).as_ptr(),
-            to_wide(NAME).as_ptr(),
-            RRF_RT_REG_SZ,
-            null_mut(),
-            data.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if result == ERROR_SUCCESS
-        && super::from_wide(&data)
-            .trim_matches('"')
-            .eq_ignore_ascii_case(&old.to_string_lossy())
-        && !set_autostart(true)
-    {
-        crate::app::log("旧版开机启动路径更新失败");
     }
 }

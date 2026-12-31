@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
-          ./scripts/Build-Msi.ps1 -Version "1.0.5.$env:GITHUB_RUN_NUMBER"
+          ./scripts/Build-Msi.ps1 -Version "1.0.6.$env:GITHUB_RUN_NUMBER"
 
       - name: Upload MSI
         uses: actions/upload-artifact@v4

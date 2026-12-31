@@ -14,7 +14,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::HWND,
     Networking::WinHttp::*,
-    System::{SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW},
+    System::Threading::CREATE_NO_WINDOW,
     UI::WindowsAndMessaging::{PostMessageW, WM_APP},
 };
 
@@ -296,13 +296,7 @@ fn save_installer(url: &str, version: &str) -> io::Result<PathBuf> {
 }
 
 pub(crate) fn launch_msi_upgrade(msi_path: &Path, current_exe: &Path) -> io::Result<()> {
-    let mut buf = [0u16; 512];
-    // SAFETY: 提供可写的系统目录缓冲区，长度以宽字符计。
-    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if len == 0 || len >= buf.len() {
-        return Err(io::Error::other("无法定位系统目录"));
-    }
-    let system = PathBuf::from(String::from_utf16_lossy(buf.get(..len).unwrap_or_default()));
+    let system = super::system_directory()?;
     for path in [msi_path, current_exe, &system] {
         if !path.is_absolute() || !path.to_str().is_some_and(safe_upgrade_path) {
             return Err(io::Error::other("升级路径含不安全字符"));

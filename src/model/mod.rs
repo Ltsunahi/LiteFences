@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod color;
 pub mod config;
 #[cfg(any(windows, test))]
