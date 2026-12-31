@@ -82,7 +82,25 @@ pub fn is_foreground_fullscreen() -> bool {
         && rect.bottom >= screen.bottom
 }
 
+pub fn attach_to_desktop_owner(hwnd: HWND) {
+    let Some(root) = desktop_root() else { return };
+    // SAFETY: 分区是本线程的顶层 WS_POPUP，GWLP_HWNDPARENT 只更改所有者。
+    unsafe {
+        if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != root.0 as isize {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, root.0 as isize);
+        }
+    }
+}
+
+pub fn detach_desktop_owner(hwnd: HWND) {
+    // SAFETY: 仅解除本线程顶层分区窗口的所有者关系。
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+    }
+}
+
 pub fn pin_to_topmost(hwnd: HWND) {
+    detach_desktop_owner(hwnd);
     set_z_order(hwnd, HWND_TOPMOST);
 }
 
@@ -100,7 +118,7 @@ pub(super) fn is_desktop_root(hwnd: HWND) -> bool {
 }
 
 fn desktop_root() -> Option<HWND> {
-    shell_view().map(|(root, _, _)| root)
+    desktop_view().map(|(root, _)| root)
 }
 
 pub fn desktop_anchor_insert_after() -> HWND {
@@ -165,6 +183,7 @@ pub fn is_window_behind_desktop(hwnd: HWND) -> bool {
 }
 
 pub fn pin_to_desktop_bottom(hwnd: HWND) {
+    attach_to_desktop_owner(hwnd);
     set_z_order(hwnd, desktop_anchor_insert_after());
 }
 
@@ -204,7 +223,7 @@ pub fn register_taskbar_created_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
-fn shell_view() -> Option<(HWND, HWND, HWND)> {
+fn desktop_view() -> Option<(HWND, HWND)> {
     // SAFETY: 只查询窗口句柄和进程号，输出指针指向局部变量。
     unsafe {
         let mut explorer = 0;
@@ -226,16 +245,21 @@ fn shell_view() -> Option<(HWND, HWND, HWND)> {
                 else {
                     continue;
                 };
-                if let Ok(list) =
-                    FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null())
-                {
-                    return Some((root, view, list));
-                }
+                return Some((root, view));
             }
         }
         None
     }
 }
+
+fn shell_view() -> Option<(HWND, HWND, HWND)> {
+    let (root, view) = desktop_view()?;
+    // SAFETY: 仅查询桌面视图的子窗口，Explorer 重启期间允许列表暂时不存在。
+    let list =
+        unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null()) }.ok()?;
+    Some((root, view, list))
+}
+
 pub fn find_desktop_shell_view() -> Option<(HWND, HWND)> {
     shell_view().map(|(_, view, list)| (view, list))
 }

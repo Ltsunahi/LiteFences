@@ -301,7 +301,7 @@ pub struct FenceWindow {
 }
 impl Drop for FenceWindow {
     fn drop(&mut self) {
-        if self.inner.alive.get() {
+        if self.is_alive() {
             // SAFETY: Rc 保证在创建窗口的线程销毁。
             unsafe {
                 let _ = DestroyWindow(self.hwnd());
@@ -376,6 +376,9 @@ impl FenceWindow {
                 None,
             )?
         };
+        if !spec.always_on_top {
+            desktop_host::attach_to_desktop_owner(hwnd);
+        }
         // SAFETY: hwnd 刚创建且仍隐藏。
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         // fit_bounds 已将最小尺寸限制在工作区内，避免在小屏上再次撑大。
@@ -489,6 +492,9 @@ impl FenceWindow {
 
         Ok(window)
     }
+    pub fn is_alive(&self) -> bool {
+        self.inner.alive.get()
+    }
     pub fn hwnd(&self) -> HWND {
         self.inner.hwnd
     }
@@ -574,7 +580,10 @@ impl FenceWindow {
         }
     }
     pub fn show(&self, visible: bool) {
-        if self.inner.alive.get() {
+        if self.is_alive() {
+            if visible && !self.inner.state.borrow().spec.always_on_top {
+                desktop_host::attach_to_desktop_owner(self.hwnd());
+            }
             // SAFETY: 本线程窗口仍存活，调用前未持有状态借用。
             unsafe {
                 if visible && IsIconic(self.hwnd()).as_bool() {
@@ -595,12 +604,13 @@ impl FenceWindow {
         self.inner.restore_z_order();
     }
     pub fn obscured_by_desktop(&self) -> bool {
+        if self.inner.state.borrow().spec.always_on_top {
+            return false;
+        }
         // SAFETY: 只查询本分区窗口的可见状态。
         let unavailable =
             unsafe { IsIconic(self.hwnd()).as_bool() || !IsWindowVisible(self.hwnd()).as_bool() };
-        unavailable
-            || (!self.inner.state.borrow().spec.always_on_top
-                && desktop_host::is_window_behind_desktop(self.hwnd()))
+        unavailable || desktop_host::is_window_behind_desktop(self.hwnd())
     }
     pub fn set_always_on_top(&self, pinned: bool) {
         if self.inner.state.borrow().spec.always_on_top == pinned {
@@ -826,6 +836,13 @@ impl Runtime {
             desktop_host::pin_to_topmost(self.hwnd);
         } else {
             desktop_host::pin_to_desktop_bottom(self.hwnd);
+            // SAFETY: 本线程分区已重新定位，恢复时未持有窗口状态借用。
+            unsafe {
+                if IsIconic(self.hwnd).as_bool() {
+                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
         }
     }
     fn invalidate(&self) {

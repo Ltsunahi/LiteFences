@@ -1620,6 +1620,10 @@ impl App {
             Action::Restart => {
                 tray::update(self.hwnd, self.hidden);
                 self.sync_desktop();
+                // 桌面所有者销毁时，已经收到 WM_DESTROY 的分区无法重新绑定。
+                if self.windows.borrow().iter().any(|w| !w.is_alive()) {
+                    self.rebuild()?;
+                }
                 self.pin_visible();
             }
         }

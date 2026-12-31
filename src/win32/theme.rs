@@ -233,16 +233,20 @@ pub fn resolve_palette_for_backdrop(
         is_dark,
         high_contrast: false,
         liquid_glass,
-        glass_sheen_top: glass(0.12, 0.26),
-        glass_rim_bright: glass(0.58, 0.85),
-        glass_rim_mid: glass(0.16, 0.30),
-        glass_rim_bottom: glass(0.28, 0.48),
-        glass_pill_border: glass(0.32, 0.62),
+        glass_sheen_top: glass(0.05, 0.14),
+        glass_rim_bright: glass(0.16, 0.32),
+        glass_rim_mid: glass(0.03, 0.08),
+        glass_rim_bottom: glass(0.07, 0.16),
+        glass_pill_border: glass(0.18, 0.36),
         highlight_text: ink,
         accent,
         surface_tint,
         header_tint,
-        border: edge.with_alpha(if is_dark { 0.14 } else { 0.10 }),
+        border: if liquid_glass {
+            edge.with_alpha(if is_dark { 0.05 } else { 0.06 })
+        } else {
+            edge.with_alpha(if is_dark { 0.14 } else { 0.10 })
+        },
         text_primary: ink,
         text_secondary: ink.with_alpha(0.72),
         tile_hover: if liquid_glass {

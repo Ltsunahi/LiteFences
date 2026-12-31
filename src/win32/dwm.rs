@@ -26,10 +26,10 @@ pub fn apply_border(
 ) {
     let border = if palette.high_contrast {
         palette.border.to_colorref_bgr()
-    } else if let Some(color) = focus_color {
-        color.to_colorref_bgr()
     } else if palette.liquid_glass {
         DWMWA_COLOR_NONE
+    } else if let Some(color) = focus_color {
+        color.to_colorref_bgr()
     } else {
         DWMWA_COLOR_DEFAULT
     };

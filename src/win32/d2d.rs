@@ -432,17 +432,14 @@ impl FenceSurface {
         }
     }
 
-    fn glass_rim(&self, w: f32, h: f32, d: f32, p: &FluentPalette) {
+    fn glass_rim(&self, w: f32, h: f32, d: f32) {
         let Some(g) = &self.glass else { return };
-        let width = 1.25 * d;
+        let width = 0.85 * d;
         let inset = width / 2.;
         let edge = round(rect(inset, inset, w - inset, h - inset), 8. * d);
-        // SAFETY: 画刷属于当前上下文，矩形和线段坐标在调用期间有效。
+        // SAFETY: 画刷属于当前上下文，圆角矩形坐标在调用期间有效。
         unsafe {
             self.dc.DrawRoundedRectangle(&edge, &g.rim, width, None);
-            self.brush.SetColor(&color(p.glass_rim_bottom));
-            self.dc
-                .FillRectangle(&rect(9. * d, 1.5 * d, w - 9. * d, 2.25 * d), &self.brush);
         }
     }
 
@@ -604,7 +601,7 @@ impl FenceSurface {
                     },
                 );
             }
-            self.glass_rim(w, h, d, p);
+            self.glass_rim(w, h, d);
             // 无边框窗口可能不绘制 DWM 非客户区边框。
             if p.high_contrast {
                 dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
@@ -689,7 +686,7 @@ impl FenceSurface {
                 if !p.liquid_glass && !p.high_contrast {
                     dc.FillRectangle(&rect(8. * d, 0., w - 8. * d, 1.), ink(highlight));
                 }
-                if !state.rolled_up {
+                if !state.rolled_up && (!p.liquid_glass || p.high_contrast) {
                     dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
                 }
                 let point = |x, y| {
@@ -995,7 +992,7 @@ impl FenceSurface {
                     None,
                 );
             }
-            self.glass_rim(w, h, d, p);
+            self.glass_rim(w, h, d);
             // 无边框窗口可能不绘制 DWM 非客户区边框。
             if p.high_contrast {
                 dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
@@ -1140,7 +1137,7 @@ impl FenceSurface {
                 self.dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
             }
             draw(&canvas);
-            self.glass_rim(w, h, d, p);
+            self.glass_rim(w, h, d);
             self.dc.EndDraw(None, None)?;
             self.chain.Present(1, DXGI_PRESENT(0)).ok()
         }
