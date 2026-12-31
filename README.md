@@ -1,63 +1,142 @@
 <div align="center">
   <img src="docs/images/logo.svg" width="84" height="84" alt="LiteFences">
-  <h1>LiteFences · v1.0.0</h1>
-  <p>Windows 11 原生桌面分组 · Rust + Win32 · 常驻托盘</p>
+  <h1>LiteFences</h1>
+  <p><strong>把桌面图标放进真正融入 Windows 11 的液态玻璃分区。</strong></p>
+  <p>Windows 11 原生桌面分组 · 纯 Rust + Win32 / Direct2D · 零注入常驻托盘</p>
+  <p>
+    <a href="https://github.com/Ltsunahi/LiteFences/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-1.0.0-4C7DFF?style=flat-square"></a>
+    <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2011-0F172A?style=flat-square">
+    <img alt="rust" src="https://img.shields.io/badge/Rust%20%2B%20Win32-native-EF6C00?style=flat-square">
+    <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square"></a>
+  </p>
+  <p>
+    <a href="#快速开始"><strong>快速开始</strong></a> ·
+    <a href="#核心特性">核心特性</a> ·
+    <a href="#快捷键">快捷键</a> ·
+    <a href="CHANGELOG.md">更新日志</a> ·
+    <a href="https://github.com/Ltsunahi/LiteFences/releases/latest">下载</a>
+  </p>
 </div>
+
+<a href="docs/images/desktop.jpg"><img src="docs/images/desktop.jpg" alt="LiteFences Windows 11 桌面分组效果"></a>
+<p align="center"><sub>Windows 11 原生桌面分组与清透液态玻璃效果</sub></p>
+
+## 核心特性
+
+LiteFences 使用纯 Rust + Win32 + Direct2D / DirectWrite / DirectComposition + DWM 打造。每个分组与文件夹入口都是独立常驻桌面底层的原生窗口，不注入 `explorer.exe`，安全轻量且天然抗 `Win+D` 显示桌面。
+
+| | | |
+|:--|:--|:--|
+| **🧊 液态玻璃与多材质**<br>默认清透 Liquid Glass（`5%–100%` 实时透明度与极细折射边缘），支持 Acrylic、Mica、Mica Alt；支持按分区单独覆盖材质与强调色，自动同步系统明暗与高对比度主题。 | **🛡️ 零注入原生桌面接管**<br>默认自动隐藏系统原生桌面图标并在退出时安全恢复；通过桌面 Owner 绑定机制天然抗 `Win+D`，无需注入资源管理器，无安全软件误报。 | **🖼️ 128px 高清图标与流畅交互**<br>通过 `IShellItemImageFactory` 提取高清原图并缓存，消除老应用细框小图标；支持原生 OLE 拖出到微信 / QQ / 浏览器、拖回桌面拆分卡片、框选多选与回收站删除。 |
+| **🔍 快速搜索与常用记录**<br>按 `Ctrl+Alt+F` 唤出 Fluent 快速搜索，支持名称、拼音全拼/首字母、扩展名与分组名检索；自动记录高频与最近使用项，结果以分组色点直观区分。 | **⚙️ 独立 Win11 原生设置中心**<br>单击托盘直达 6 大分类设置页（外观与玻璃、桌面接管、分组与规则、快捷键、布局与备份、语言与关于），拖动透明度实时预览，支持简体中文 / English。 | **🖥️ 多屏拓扑记忆与自动整理**<br>按显示器组合与排列自动记忆布局（`topologies.json`），支持跨屏移动与布局快照；提供按规则自动归组、文件夹入口、悬停展开与一键隐藏。 |
 
 ## 快速开始
 
-安装 `LiteFences-1.0.0-x64.msi`，或直接运行 `litefences.exe`。首次启动时，未归组的桌面图标会放进「其它」。
+### 安装版（推荐）
 
-- **设置** 可从托盘图标单击打开，也可在托盘或分区空白处右键选择「设置…」。左侧切换六个页面，右侧滚轮浏览。拖动不透明度滑块可在桌面实时预览 5%–100% 的效果，松开保存。按 Esc 关闭设置窗口。
-- Fluent 托盘菜单按「外观」「行为」「布局与数据」「快捷键」「更新」分类。右键托盘图标可新建分组、刷新桌面、调整图标大小和透明度、切换语言（自动、简体中文、English）、设置开机启动。
-- 默认自动隐藏原生桌面图标。要关闭接管，可在托盘的「行为」中取消勾选「接管原生桌面（自动隐藏桌面图标）」。关闭接管或正常退出时，LiteFences 只恢复由它隐藏的图标。
-- 图标显示异常时，选「布局与数据 → 重建图标缓存」（Rebuild Icon Cache）。选「外观 → 恢复全局外观」（Reset Fence Overrides）可让所有分组和入口的材质、透明度跟随全局设置。
-- 在托盘菜单选择「修改隐藏快捷键…」或「修改搜索快捷键…」，按下新组合键并确定即可生效。启用「全屏应用防误触」后，前台应用全屏时会忽略这两个快捷键。
-- 托盘支持导入、导出配置和「启动时检查更新」。选择「检查更新…」会查询 GitHub Releases，发现新版后可确认打开发布页。
-- 多选图标后按 Enter 或右键选择「打开所选项」，一次最多打开 10 项。右键分组中的图标，选择「更换图标…」可指定自定义 `.ico` 文件，也可恢复默认图标。
-- 在普通分组或文件夹入口中，按 Delete 或右键选「移至回收站」会删除源文件。按 Shift+Delete 会永久删除。只想隐藏普通分组中的图标时，右键选「从面板移除/隐藏」。
-- 将图标拖到桌面空白处，普通分组会在落点新建分组（需解锁布局），文件夹入口会将文件复制到个人桌面。
-- 从普通分组或文件夹入口拖出一个或多个文件，可直接放到微信、QQ、资源管理器或浏览器等支持文件拖放的应用中。按 Esc 取消拖动。
-- 右键普通分组标题栏选「添加文件…」可多选文件，也可从资源管理器拖入。两种方式都只添加引用，按路径去重，按 `Ctrl+Z` 可撤销整批添加。手动归组优先，其余项目按扩展名或名称关键字匹配规则。移除图标只改变配置，源文件留在原处。
-- 双击标题栏折叠或展开。从托盘选择「添加文件夹入口…」可浏览现有目录。双击入口里的子目录进入，点标题栏左箭头返回上一级，或右键标题栏选择「回到入口根目录」或「在资源管理器中打开」。
-- 在普通分组中右键单个或多选图标，选择「移到分组」，可移入已有分组或新建分组。源文件位置不变，按 `Ctrl+Z` 可撤销整次移动。
-- 托盘的「吸附边缘与分区」控制拖动时是否贴齐工作区边缘或其他分区，切换后立即生效。勾选「锁定分区布局」可防止拖动和调整窗口大小。「布局快照」可保存和恢复分组与入口，最多保留最近 10 份。
-- 布局未锁定时，可拖动分组或文件夹入口的标题栏跨屏移动，也可右键标题栏选「移到下一显示器」（Move to Next Monitor），在多台显示器间循环切换。窗口按目标屏幕的缩放比例调整大小，可按 `Ctrl+Z` 撤销移动。
-- 程序按显示器组合和排列自动记忆布局，保存在配置目录的 `topologies.json` 中，切回原组合时自动恢复。更换显示器后找不到窗口时，先从托盘退出，再运行 `litefences.exe --reset-layout`。程序先保存「重置布局前」快照，再将所有分组和入口重排到当前主显示器并正常启动。与 `--self-test` 同用时仅在临时目录验证恢复流程。
-- **Quick-Hide** 支持在托盘右键菜单选择「隐藏分区」或按默认快捷键 `Ctrl+Alt+Space`，再次操作恢复全部分区。按 `Win+D` 显示桌面时，已显示的分区会自动回到桌面上方。若仍被桌面遮挡，按一次快捷键即可恢复。勾选「双击桌面空白隐藏」后也可双击桌面空白处切换。
-- 在托盘勾选「空闲时隐藏标题栏」后，指针移入分区即显示标题栏，移出后隐藏。折叠、打开菜单、拖入文件或文件夹入口可返回上级时，标题栏保持可见。此选项默认关闭。
-- **Hover-Unroll** 可在托盘勾选「悬停展开」启用。指针移入折叠分区时临时展开，移开后收起。托盘也可全部折叠、全部展开或自动排列分组。
-- 默认按 `Ctrl+Alt+F` 打开快速搜索（Quick Search），查看常用和最近使用的项目，或按项目名、分组名、拼音或扩展名查找。输入「开发」、`kaifa` 或 `kf` 可找到「开发」组内的项目。项目自身匹配优先，仅匹配分组的结果按使用次数、最近使用时间排序。托盘提供「清空常用记录」。程序实时监听桌面文件变化，自动刷新分组。
-- 右键分组或文件夹入口标题栏可单独勾选「置顶显示」。布局未锁定时，选「自适应大小」会展开窗口，按当前宽度和图标数量调整高度。液态玻璃在获得键盘焦点时也只保留轻微的渐变边缘。其他材质聚焦时显示分区强调色或主题强调色，失焦后恢复默认细边框。高对比度模式始终保留系统配色。
-- 在托盘选择「立即按规则归组」，按分组顺序采用首条匹配规则，保留已明确分配到非默认组的项目和隐藏项。普通分组有离线项目时，右键标题栏选「清理失效引用」可移除这些引用，不删除文件。两项操作均可撤销。
-- 快速搜索结果用彩色圆点标出自定义分组色。输入关键词无结果时，居中显示一行「未找到匹配项」（No matching items）。按 ↑/↓ 选择，Enter 打开，Ctrl+Enter 在资源管理器中定位，Ctrl+Shift+Enter 以管理员身份运行。Ctrl+C 复制所选结果的路径，搜索框有选中文字时优先复制文字。
+1. 从 [Releases](https://github.com/Ltsunahi/LiteFences/releases/latest) 下载 `LiteFences-1.0.0-x64.msi`（约 1.7 MB，按用户安装，无需管理员权限）。
+2. 双击安装，支持从旧版直接覆盖升级，并 100% 兼容 `v0.3.9` 配置。
+3. 首次启动时，未归组的桌面图标会自动放进「其它」分组。
 
-| 分区内快捷键 | 操作 |
-| --- | --- |
-| `Tab` / `Shift+Tab` | 切到下一个 / 上一个可见分区 |
+### 便携版
+
+直接运行 `litefences.exe`，配置目录与安装版相同。
+
+### 入口与设置
+
+- **设置中心**：单击托盘图标打开，或在托盘 / 分区空白处右键选择「设置…」。左侧切换六个分类页，拖动不透明度滑块可在桌面实时预览 `5%–100%` 效果，按 `Esc` 关闭。
+- **Fluent 托盘菜单**：右键托盘图标，按「外观」「行为」「布局与数据」「快捷键」「更新」分类快速操作，支持新建分组、刷新桌面、调整图标大小和透明度、切换语言（自动 / 简体中文 / English）、开机启动、配置导入导出以及检查 GitHub Releases 更新。
+- **桌面接管开关**：默认自动隐藏原生桌面图标；如需关闭，在托盘「行为」中取消勾选「接管原生桌面（自动隐藏桌面图标）」。关闭接管或正常退出时，LiteFences 只恢复由它隐藏的图标。
+
+## 日常使用
+
+### 分组、文件夹入口与文件操作
+
+- **添加与归组**：右键普通分组标题栏选「添加文件…」，或直接从资源管理器拖入。两者都只记录引用并按路径去重，按 `Ctrl+Z` 可撤销整批操作。手动归组优先，其余项目按扩展名或名称关键字匹配规则；在托盘选择「立即按规则归组」可重新整理未固定项目，右键标题栏「清理失效引用」可清理离线路径。
+- **移到分组与自定义图标**：在普通分组中右键单个或多选图标，选择「移到分组」可移入已有分组或新建分组（不移动源文件，支持撤销）；右键图标选「更换图标…」可指定自定义 `.ico` 文件或恢复默认图标。
+- **多选打开与删除**：多选图标后按 `Enter` 或右键「打开所选项」，一次最多打开 10 项。按 `Delete` 或右键「移至回收站」会删除源文件，`Shift+Delete` 永久删除；只想隐藏普通分组中的项目时，选择「从面板移除/隐藏」。
+- **原生拖出与拖回桌面**：从普通分组或文件夹入口拖出一个或多个文件，可直接放到微信、QQ、浏览器或资源管理器等支持拖放的应用中（按 `Esc` 取消）。将图标拖到桌面空白处时，普通分组会在落点新建分组（需解锁布局），文件夹入口会将文件复制到个人桌面。
+- **文件夹入口**：从托盘选择「添加文件夹入口…」挂载任意目录。双击子目录原地进入，点标题栏左箭头返回上一级，右键标题栏可「回到入口根目录」或「在资源管理器中打开」。
+
+### 外观与桌面体验
+
+- **折叠与悬停展开**：双击标题栏折叠或展开；托盘勾选「悬停展开（Hover-Unroll）」后，指针移入折叠分区即临时展开，移开自动收起。勾选「空闲时隐藏标题栏」后，仅在指针移入、折叠、打开菜单、拖入文件或可返回上级时显示标题栏。
+- **一键隐藏（Quick-Hide）**：按 `Ctrl+Alt+Space`、在托盘菜单选择「隐藏分区」，或开启「双击桌面空白隐藏」后双击桌面空白处，均可一键隐藏/恢复全部分区。按 `Win+D` 显示桌面时，已显示的分区会自动回到桌面上方。
+- **独立外观与布局保护**：右键分区标题栏可单独设置「置顶显示」「自适应大小」、背景材质、透明度、强调色与排序方式；托盘「外观 → 恢复全局外观」可将全部分区恢复跟随全局。托盘可开关「吸附边缘与分区」「锁定分区布局」，并支持保存最多 10 份「布局快照」。
+- **液态玻璃细节**：默认液态玻璃在不透明度 `5%–15%` 时关闭模糊以保留清晰壁纸与玻璃边缘高光，超过 `15%` 时启用轻度着色背景模糊；关闭系统「动画效果」后，折叠和展开会立即完成。
+
+### 快速搜索
+
+- 按默认快捷键 `Ctrl+Alt+F` 唤出快速搜索（可在托盘「快捷键」中重新录制，并支持「全屏应用防误触」）。
+- 未输入时展示常用与最近使用项（托盘提供「清空常用记录」）；输入关键词支持按项目名、分组名（含全拼与拼音首字母，如 `开发`、`kaifa`、`kf`）或扩展名筛选。
+- 项目自身匹配优先，仅匹配分组的结果按使用频次与最近时间排序，搜索结果用彩色圆点标出自定义分组色。程序实时监听桌面文件变化，自动刷新分组。
+
+### 多显示器与异常恢复
+
+- **跨屏移动**：未锁定布局时，拖动标题栏即可跨屏移动，或右键标题栏选择「移到下一显示器」在多屏间循环切换，窗口会按目标屏幕 DPI 自动缩放并支持 `Ctrl+Z` 撤销。
+- **拓扑记忆**：程序按显示器组合与排列将布局保存在 `topologies.json` 中，切换显示器组合时自动恢复。
+- **布局重置**：更换显示器后若找不到窗口，先从托盘退出，再运行 `litefences.exe --reset-layout`。程序会先自动保存「重置布局前」快照，再将所有分组和入口重排回当前主显示器。
+
+## 快捷键
+
+### 全局与快速搜索
+
+| 快捷键 | 作用 |
+|:--|:--|
+| `Ctrl+Alt+Space` | 一键隐藏 / 恢复全部分区（可自定义） |
+| `Ctrl+Alt+F` | 唤出快速搜索（可自定义） |
+| `↑` / `↓` | 在快速搜索结果中上下选择 |
+| `Enter` | 打开选中项（分区内多选最多同时打开 10 项） |
+| `Ctrl+Enter` | 在资源管理器中定位所选搜索结果 |
+| `Ctrl+Shift+Enter` | 以管理员身份运行所选搜索结果 |
+| `Ctrl+C` | 复制所选结果路径（搜索框有选中文字时优先复制文字） |
+| `Esc` | 关闭搜索 / 关闭设置窗口 / 取消拖出 |
+
+### 分区内快捷键
+
+| 快捷键 | 作用 |
+|:--|:--|
+| `Tab` / `Shift+Tab` | 切换到下一个 / 上一个可见分区 |
 | `Home` / `End` | 选中首项 / 末项 |
 | `PageUp` / `PageDown` | 向上 / 向下翻页选择 |
 | `F5` | 普通分组刷新桌面，文件夹入口刷新当前目录 |
 | `Shift+F10` | 打开选中项菜单，无选中项时打开分区菜单 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+E` | 全部折叠 / 全部展开 |
+| `Ctrl+Z` | 撤销最近改动（添加、移动、归组、跨屏移动、清理失效引用等） |
+| `Delete` / `Shift+Delete` | 移至回收站 / 永久删除源文件 |
 
-## 窗口与配置
+<details>
+<summary><strong>技术架构与代码地图</strong></summary>
 
-每个分组和文件夹入口各有一个默认置于桌面底层的 Win32 窗口。它们共享图形设备，用 Direct2D 绘图、DirectWrite 排版、DirectComposition 合成。隐藏的控制器窗口处理托盘、热键和系统广播，资源管理器重启后会恢复托盘图标和窗口层级。
+每个分组和文件夹入口各有一个默认置于桌面底层的原生 Win32 窗口，共享图形设备，使用 Direct2D 绘图、DirectWrite 排版、DirectComposition 合成。隐藏的控制器窗口处理托盘、热键和系统广播，资源管理器重启后自动恢复托盘图标与窗口层级。GPU 设备丢失时自动重建绘图表面，硬件设备创建失败时回退至 WARP 软件渲染。
 
-启动时从配置目录的 `icons.bin` 复用图标，文件修改时间或大小变化后重新提取。GPU 设备丢失时自动重建设备和窗口绘图表面，硬件设备创建失败时回退到 WARP 软件渲染。
+| 路径 | 说明 |
+|:--|:--|
+| `src/app/{mod,self_test,tray_actions}.rs` | 控制器与事件循环、自检流程、托盘命令 |
+| `src/win32/fence_window/{mod,menu,tooltip}.rs` | 原生分区窗口、右键菜单、图块提示 |
+| `tests/model_workflows.rs` | 多屏布局、导航、配置与撤销等跨模块工作流测试 |
 
-默认材质为液态玻璃。不透明度为 5%–15% 时关闭模糊，保留清晰壁纸和玻璃边缘高光。超过 15% 时启用轻度着色的背景模糊。托盘「外观 → 背景材质」也可选择 Acrylic、Mica 和 Mica Alt。旧配置中已指定的材质保持不变。右键分组或入口标题栏可单独设置材质和透明度，选「跟随全局」可恢复托盘设置。标题栏菜单还可调整强调色和排序方式。默认同步系统明暗主题和强调色，也可固定浅色或深色。支持 Windows 高对比度主题，关闭系统「动画效果」后，分区折叠和展开会立即完成。Windows 10 上材质效果取决于系统支持。
+</details>
 
-沿用 v0.3.9 的 `%LOCALAPPDATA%\LiteFencesDesktop\config.json`。旧分组和入口首次加载时自动补齐缺失的位置与尺寸。保存时在同目录原子替换，上一份有效配置保留为 `config.json.bak`。托盘菜单可直接打开配置文件夹。
+<details>
+<summary><strong>数据与配置文件</strong></summary>
 
-## 代码地图
+所有配置与缓存存放在 `%LOCALAPPDATA%\LiteFencesDesktop\`（可在托盘菜单直接打开配置文件夹）：
 
-`src/app/{mod,self_test,tray_actions}.rs` 分别负责控制器与事件循环、自检、托盘命令。`src/win32/fence_window/{mod,menu,tooltip}.rs` 分别负责分区窗口、右键菜单、图块提示。`tests/model_workflows.rs` 覆盖多屏布局、导航、配置和撤销等跨模块流程。
+| 文件 | 说明 |
+|:--|:--|
+| `config.json` | 完整配置（沿用并自动兼容 `v0.3.9`），写入时在同目录原子替换 |
+| `config.json.bak` | 上一份有效配置的自动备份 |
+| `topologies.json` | 按显示器组合与排列记忆的多屏布局 |
+| `icons.bin` | 高清图标缓存；文件修改时间或大小变化后自动重提，异常时可在托盘执行「布局与数据 → 重建图标缓存」 |
+| `launcher.log` | 运行日志 |
 
-## 构建与验证
+</details>
 
-Windows x64 需要 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。仓库的 `rust-toolchain.toml` 指定 Rust 版本。
+<details>
+<summary><strong>从源码构建与打包</strong></summary>
+
+在 Windows x64 环境需要 Rust MSVC 工具链（版本见 `rust-toolchain.toml`）、Visual Studio C++ 生成工具与 Windows SDK：
 
 ```powershell
 cargo clippy --all-targets -- -D warnings
@@ -66,9 +145,9 @@ cargo build --release --locked
 .\target\release\litefences.exe --self-test
 ```
 
-自检检查配置读写、共享图形设备、显示器工作区和布局，成功时末尾为 `failures=0`。发布版也会写入 `launcher.log`。隔离测试时可用 `LITEFENCES_DESKTOP_LOG_DIR` 指定配置和日志目录，用 `LITEFENCES_DESKTOP_INSTANCE` 区分实例。
+自检会验证配置读写、共享图形设备、显示器工作区与布局，成功时末尾输出 `failures=0`（与 `--reset-layout` 同用时仅在临时目录验证恢复流程）。隔离测试可通过环境变量 `LITEFENCES_DESKTOP_LOG_DIR` 指定配置和日志目录，用 `LITEFENCES_DESKTOP_INSTANCE` 区分实例。
 
-打包前安装 WiX 5 与 UI 扩展，运行以下命令生成 `dist\LiteFences-1.0.0-x64.msi`。
+使用 WiX v5 打包 MSI（产物输出至 `dist\LiteFences-1.0.0-x64.msi`）：
 
 ```powershell
 dotnet tool install --global wix --version 5.*
@@ -76,4 +155,23 @@ wix extension add -g WixToolset.UI.wixext/5.0.2
 ./scripts/Build-Msi.ps1
 ```
 
-[MIT 许可证](LICENSE) · [更新日志](CHANGELOG.md) · [下载](https://github.com/Ltsunahi/LiteFences/releases/latest)
+</details>
+
+<details>
+<summary><strong>English Overview</strong></summary>
+
+**LiteFences** is a lightweight, zero-injection Windows 11 desktop fence tool written in pure Rust + Win32 + Direct2D / DirectWrite / DirectComposition. Each group and folder portal runs as a native desktop-layer window that survives `Win+D` without injecting into `explorer.exe`.
+
+Key features include Liquid Glass / Acrylic / Mica / Mica Alt materials, a native Win11 Settings Center, 128px crisp icon pipeline, native OLE drag-out, Quick Search (`Ctrl+Alt+F`), Quick-Hide (`Ctrl+Alt+Space`), Hover-Unroll, multi-monitor topology memory, and full Simplified Chinese / English UI.
+
+Build on Windows x64 with MSVC:
+
+```powershell
+cargo build --release --locked
+```
+
+</details>
+
+## License
+
+[MIT](LICENSE) · [更新日志](CHANGELOG.md) · [下载最新版](https://github.com/Ltsunahi/LiteFences/releases/latest) · 与 Stardock 无任何关系，也未使用其代码。
