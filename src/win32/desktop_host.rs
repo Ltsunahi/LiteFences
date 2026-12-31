@@ -45,8 +45,16 @@ pub fn is_foreground_fullscreen() -> bool {
     };
     if len == 0
         || matches!(
-            String::from_utf16_lossy(&class[..len as usize]).as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            String::from_utf16_lossy(class.get(..len as usize).unwrap_or_default()).as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow"
+                | "NotifyIconOverflowWindow"
+                | "TaskListThumbnailWnd"
+                | "Shell_InputSwitchTopLevelWindow"
         )
     {
         return false;
@@ -80,8 +88,61 @@ pub fn unpin_from_topmost(hwnd: HWND) {
     pin_to_desktop_bottom(hwnd);
 }
 
+pub(super) fn is_desktop_root(hwnd: HWND) -> bool {
+    // SAFETY: 仅在前台窗口下查找桌面视图，普通应用无需枚举桌面宿主。
+    !hwnd.is_invalid()
+        && unsafe { FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), PCWSTR::null()) }
+            .is_ok()
+        && desktop_root() == Some(hwnd)
+}
+
+fn desktop_root() -> Option<HWND> {
+    shell_view().map(|(root, _, _)| root)
+}
+
+pub fn desktop_anchor_insert_after() -> HWND {
+    let Some(mut current) = desktop_root() else {
+        return HWND_BOTTOM;
+    };
+    // 跳过同进程窗口，避免分区互为锚点。限制步数以防遍历时层级变化。
+    for _ in 0..512 {
+        // SAFETY: 仅查询相邻窗口及其进程号，句柄失效时停止遍历。
+        unsafe {
+            let Ok(prev) = GetWindow(current, GW_HWNDPREV) else {
+                break;
+            };
+            let mut pid = 0;
+            if GetWindowThreadProcessId(prev, Some(&mut pid)) == 0 {
+                break;
+            }
+            if pid != std::process::id() {
+                return prev;
+            }
+            current = prev;
+        }
+    }
+    HWND_TOP
+}
+
+pub fn is_window_behind_desktop(hwnd: HWND) -> bool {
+    let Some(mut current) = desktop_root() else {
+        return false;
+    };
+    for _ in 0..512 {
+        // SAFETY: 只比较窗口句柄，查询失败即结束。
+        let Ok(next) = (unsafe { GetWindow(current, GW_HWNDNEXT) }) else {
+            break;
+        };
+        if next == hwnd {
+            return true;
+        }
+        current = next;
+    }
+    false
+}
+
 pub fn pin_to_desktop_bottom(hwnd: HWND) {
-    set_z_order(hwnd, HWND_BOTTOM);
+    set_z_order(hwnd, desktop_anchor_insert_after());
 }
 
 fn set_z_order(hwnd: HWND, after: HWND) {
@@ -104,9 +165,12 @@ fn set_z_order(hwnd: HWND, after: HWND) {
 pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
     // SAFETY: 消息分发期间由调用方保证 WINDOWPOS 有效。
     if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() } {
-        // 先允许显式取消置顶，随后再沉到底层。
-        if pos.hwndInsertAfter != HWND_NOTOPMOST {
-            pos.hwndInsertAfter = HWND_BOTTOM;
+        // 显式取消置顶后再定位，纯几何变化无需重新查找桌面。
+        if pos.hwndInsertAfter != HWND_NOTOPMOST && !pos.flags.contains(SWP_NOZORDER) {
+            let anchor = desktop_anchor_insert_after();
+            if anchor != pos.hwnd {
+                pos.hwndInsertAfter = anchor;
+            }
         }
     }
 }
@@ -302,6 +366,9 @@ pub fn enumerate_monitor_work_areas() -> Vec<(RectI, u32)> {
 #[test]
 fn pin_preserves_geometry_and_flags() {
     let mut pos = WINDOWPOS {
+        // 使用非空占位句柄，避免与 HWND_TOP 相等。
+        hwnd: HWND(std::ptr::dangling_mut::<u32>().cast()),
+        hwndInsertAfter: HWND_TOPMOST,
         x: -100,
         cy: 200,
         flags: SWP_NOACTIVATE,
@@ -309,6 +376,11 @@ fn pin_preserves_geometry_and_flags() {
     };
     // SAFETY: pos 在调用期间独占可写。
     unsafe { keep_at_bottom_in_windowposchanging(LPARAM((&raw mut pos) as isize)) }
-    assert_eq!(pos.hwndInsertAfter, HWND_BOTTOM);
+    // 桌面层级随时可能变化，不能依赖第二次查询返回相同句柄。
+    assert_ne!(pos.hwndInsertAfter, HWND_TOPMOST);
+    pos.hwndInsertAfter = HWND_NOTOPMOST;
+    // SAFETY: pos 在调用期间独占可写。
+    unsafe { keep_at_bottom_in_windowposchanging(LPARAM((&raw mut pos) as isize)) }
+    assert_eq!(pos.hwndInsertAfter, HWND_NOTOPMOST);
     assert_eq!((pos.x, pos.cy, pos.flags), (-100, 200, SWP_NOACTIVATE));
 }

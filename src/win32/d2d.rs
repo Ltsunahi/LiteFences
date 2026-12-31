@@ -652,16 +652,29 @@ impl FenceSurface {
                 self.brush.SetColor(&color(c));
                 &self.brush
             };
-            let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
-                dc.DrawText(
-                    &s.encode_utf16().collect::<Vec<_>>(),
-                    font,
-                    &r,
-                    ink(c),
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            };
+            let text =
+                |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c: ColorRgba, shadow: bool| {
+                    let utf16 = s.encode_utf16().collect::<Vec<_>>();
+                    let draw = |bounds: D2D_RECT_F, color| {
+                        dc.DrawText(
+                            &utf16,
+                            font,
+                            &bounds,
+                            ink(color),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    };
+                    if shadow && p.liquid_glass && !p.high_contrast {
+                        let shade = if p.is_dark {
+                            ColorRgba::rgb(0, 0, 0).with_alpha(0.42 * c.a)
+                        } else {
+                            ColorRgba::rgb(255, 255, 255).with_alpha(0.55 * c.a)
+                        };
+                        draw(rect(r.left, r.top + d, r.right, r.bottom + d), shade);
+                    }
+                    draw(r, c);
+                };
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
@@ -755,7 +768,13 @@ impl FenceSurface {
                 }
                 let split = count_right - 38. * d;
                 if split > x {
-                    text(state.title, &title, rect(x, 0., split, top), p.text_primary);
+                    text(
+                        state.title,
+                        &title,
+                        rect(x, 0., split, top),
+                        p.text_primary,
+                        true,
+                    );
                 }
                 if split >= x {
                     text(
@@ -763,6 +782,7 @@ impl FenceSurface {
                         &count,
                         rect(split + 4. * d, 0., count_right, top),
                         p.text_secondary,
+                        false,
                     );
                 }
                 if state.header_hovered && menu.width > 0 {
@@ -846,6 +866,7 @@ impl FenceSurface {
                         } else {
                             p.text_secondary.with_alpha(0.65)
                         },
+                        false,
                     );
                 }
                 for (i, (tile, item)) in visible() {
@@ -924,6 +945,7 @@ impl FenceSurface {
                         &label,
                         rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale),
                         p.item_text(selected || state.hovered_tile == Some(i), opacity),
+                        true,
                     );
                 }
                 if let Some(r) = state.marquee

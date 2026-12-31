@@ -596,13 +596,13 @@ impl View {
                     let value = self
                         .preview
                         .unwrap_or(self.snapshot.settings.fence_opacity)
-                        .clamp(0.35, 1.);
+                        .clamp(MIN_OPACITY, 1.);
                     let r = B::new(right - 274., y + 32., 212., 4.);
                     end = r.x - 20.;
                     self.track = r;
                     self.hits
                         .push((B::new(r.x - 12., y + 14., r.w + 24., 40.), Target::Slider));
-                    let span = r.w * (value - 0.35) / 0.65;
+                    let span = r.w * (value - MIN_OPACITY) / (1. - MIN_OPACITY);
                     c.fill(r, 2., p.scrollbar);
                     c.fill(B::new(r.x, r.y, span, 4.), 2., p.accent);
                     let x = r.x + span;

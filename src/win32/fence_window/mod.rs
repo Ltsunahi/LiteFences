@@ -591,6 +591,12 @@ impl FenceWindow {
     pub fn restore_z_order(&self) {
         self.inner.restore_z_order();
     }
+    pub fn obscured_by_desktop(&self) -> bool {
+        // SAFETY: 只查询本分区窗口的可见状态。
+        !self.inner.state.borrow().spec.always_on_top
+            && unsafe { IsWindowVisible(self.hwnd()).as_bool() }
+            && desktop_host::is_window_behind_desktop(self.hwnd())
+    }
     pub fn set_always_on_top(&self, pinned: bool) {
         if self.inner.state.borrow().spec.always_on_top == pinned {
             return;
@@ -711,7 +717,10 @@ impl FenceWindow {
         s.spec.settings.fence_opacity = opacity;
         if s.spec.opacity_override.is_none() {
             s.apply_theme();
+            let palette = s.palette;
             drop(s);
+            // 拖动时只更新玻璃着色，避免反复重设整个窗口材质。
+            dwm::apply_glass_opacity(self.hwnd(), &palette);
             self.inner.invalidate();
         }
     }
@@ -720,7 +729,7 @@ impl FenceWindow {
         s.spec.opacity_override = opacity;
         s.apply_theme();
         drop(s);
-        self.inner.sync_border();
+        self.inner.material();
         self.inner.invalidate();
     }
     pub(crate) fn current_monitor(&self) -> Result<(RectI, u32)> {

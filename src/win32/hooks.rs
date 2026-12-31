@@ -1,15 +1,71 @@
 use std::cell::Cell;
+use windows::Win32::{
+    Foundation::HWND as Native,
+    UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+};
 use windows_sys::Win32::{
     Foundation::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+pub const WM_APP_DESKTOP_RAISED: u32 = WM_APP + 7;
 pub const WM_APP_QUICK_HIDE: u32 = WM_APP + 1;
 pub(crate) const CHECK_DESKTOP: u32 = WM_APP + 2;
 thread_local! {
+ static DESKTOP_TARGET:Cell<HWND>=const { Cell::new(std::ptr::null_mut()) };
  static TARGET:Cell<HWND>=const { Cell::new(std::ptr::null_mut()) };
  static LAST:Cell<Option<(u32,POINT)>>=const { Cell::new(None) };
+}
+
+unsafe extern "system" fn foreground(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: Native,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let target = DESKTOP_TARGET.get();
+    if !target.is_null() && super::desktop_host::is_desktop_root(hwnd) {
+        // SAFETY: 仅向安装线程的控制器异步投递无指针消息。
+        unsafe {
+            PostMessageW(target, WM_APP_DESKTOP_RAISED, 0, 0);
+        }
+    }
+}
+
+pub struct DesktopHook(HWINEVENTHOOK);
+impl DesktopHook {
+    pub fn install(hwnd: HWND) -> Option<Self> {
+        // SAFETY: 非注入式回调在安装线程运行，控制器比钩子存活更久。
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(foreground),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.is_invalid() {
+            return None;
+        }
+        DESKTOP_TARGET.set(hwnd);
+        Some(Self(hook))
+    }
+}
+impl Drop for DesktopHook {
+    fn drop(&mut self) {
+        DESKTOP_TARGET.set(std::ptr::null_mut());
+        // SAFETY: 由安装线程唯一持有并卸载一次。
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
 }
 
 unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {

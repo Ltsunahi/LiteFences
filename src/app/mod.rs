@@ -72,6 +72,7 @@ enum Action {
     RetryDevice,
     SearchHotkey,
     ToggleHotkey,
+    DesktopRaised,
     Search,
     SearchEvent(FenceEvent),
     Resume,
@@ -128,6 +129,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         update::WM_APP_UPDATE_RESULT => queue(Action::UpdateResult),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::ToggleHotkey),
+        hooks::WM_APP_DESKTOP_RAISED => queue(Action::DesktopRaised),
         hooks::WM_APP_QUICK_HIDE => queue(Action::DesktopDoubleClick),
         hooks::CHECK_DESKTOP => queue(Action::Check(w as i32, l as i32)),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => queue(Action::Theme),
@@ -1597,7 +1599,20 @@ impl App {
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
             Action::OpenSettings => self.open_settings()?,
             Action::Settings(action) => self.settings_action(action)?,
-            Action::ToggleHotkey => self.toggle_quick_hide(),
+            Action::DesktopRaised => self.pin_visible(),
+            Action::ToggleHotkey => {
+                if !self.hidden
+                    && self
+                        .windows
+                        .borrow()
+                        .iter()
+                        .any(|w| w.obscured_by_desktop())
+                {
+                    self.pin_visible();
+                } else {
+                    self.toggle_quick_hide();
+                }
+            }
             Action::Theme => {
                 self.theme();
                 self.refresh_search();
@@ -1731,6 +1746,10 @@ pub fn run(reset: bool) -> io::Result<()> {
     if env::var_os("LITEFENCES_DESKTOP_LOG_DIR").is_none() {
         tray::migrate_autostart();
     }
+    let desktop_hook = hooks::DesktopHook::install(hwnd);
+    if desktop_hook.is_none() {
+        log("无法监听桌面前台变化，仍可使用快捷键恢复分区");
+    }
     app.bind_inputs();
     app.sync_desktop();
     app.maintenance();
@@ -1791,6 +1810,7 @@ pub fn run(reset: bool) -> io::Result<()> {
                 action,
                 Action::Settings(SettingsAction::Preview(_))
                     | Action::SaveIcons
+                    | Action::DesktopRaised
                     | Action::Check(..)
             );
             match app.process(action) {

@@ -53,8 +53,11 @@ pub fn tab_at(x: f32, y: f32) -> Option<Tab> {
         .find(|(i, _)| tab_bounds(*i).contains(x, y))
         .map(|(_, tab)| tab)
 }
+pub const MIN_OPACITY: f32 = 0.05;
 pub fn opacity_at(x: f32, left: f32, width: f32) -> f32 {
-    (35. + 65. * ((x - left) / width.max(1.)).clamp(0., 1.)).round() / 100.
+    (MIN_OPACITY * 100. + (1. - MIN_OPACITY) * 100. * ((x - left) / width.max(1.)).clamp(0., 1.))
+        .round()
+        / 100.
 }
 pub const ROW_STEP: f32 = 76.;
 pub const CONTENT_TOP: f32 = 78.;
@@ -69,8 +72,9 @@ mod tests {
     use super::*;
     #[test]
     fn slider_limits_and_steps() {
-        assert_eq!(opacity_at(-5., 10., 130.), 0.35);
-        assert_eq!(opacity_at(74., 10., 130.), 0.67);
+        assert_eq!(opacity_at(-5., 10., 130.), 0.05);
+        assert_eq!(opacity_at(20., 10., 95.), 0.15);
+        assert_eq!(opacity_at(74., 10., 130.), 0.52);
         assert_eq!(opacity_at(180., 10., 130.), 1.);
     }
     #[test]

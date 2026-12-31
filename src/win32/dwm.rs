@@ -45,11 +45,14 @@ pub fn apply_window_material(
     let is_dark = palette.is_dark;
     apply_window_theme(hwnd, is_dark);
     apply_border(hwnd, palette, focus_color);
+    let glass = !palette.high_contrast && backdrop == BackdropStyle::LiquidGlass;
+    if !glass {
+        apply_accent(hwnd, None);
+    }
+    if palette.high_contrast || glass {
+        let _ = set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0 as u32);
+    }
     if palette.high_contrast {
-        // 同时撤销旧版系统可能残留的 Acrylic 和玻璃边距。
-        if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0 as u32).is_err() {
-            legacy_acrylic(hwnd, is_dark, false);
-        }
         // SAFETY: 零边距结构在同步调用期间有效。
         unsafe {
             let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
@@ -67,16 +70,36 @@ pub fn apply_window_material(
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
     let material = match backdrop {
-        BackdropStyle::LiquidGlass | BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        BackdropStyle::LiquidGlass => {
+            apply_glass_opacity(hwnd, palette);
+            return;
+        }
+        BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
         BackdropStyle::Mica => DWMSBT_MAINWINDOW,
         BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
     };
     if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, material.0 as u32).is_err() {
-        legacy_acrylic(hwnd, is_dark, true);
+        apply_accent(hwnd, Some(if is_dark { 0xcc202020 } else { 0xccf3f3f3 }));
     }
 }
 
-fn legacy_acrylic(hwnd: HWND, dark: bool, enabled: bool) {
+pub(super) fn apply_glass_opacity(hwnd: HWND, palette: &super::theme::FluentPalette) {
+    if palette.liquid_glass && !palette.high_contrast {
+        apply_accent(hwnd, glass_gradient(palette.is_dark, palette.opacity));
+    }
+}
+
+fn glass_gradient(dark: bool, opacity: f32) -> Option<u32> {
+    if opacity <= 0.15 {
+        return None;
+    }
+    // WCA_ACCENT_POLICY 使用 AABBGGRR，低于模糊阈值时仅保留合成层。
+    let alpha = (4. + 84. * (opacity - 0.15) / 0.85).round() as u32;
+    let bgr = if dark { 0x1a1614 } else { 0xfaf6f4 };
+    Some((alpha << 24) | bgr)
+}
+
+fn apply_accent(hwnd: HWND, gradient: Option<u32>) {
     #[repr(C)]
     struct AccentPolicy {
         state: u32,
@@ -92,9 +115,9 @@ fn legacy_acrylic(hwnd: HWND, dark: bool, enabled: bool) {
     }
     type Apply = unsafe extern "system" fn(HWND, *mut Attribute) -> i32;
     let mut policy = AccentPolicy {
-        state: if enabled { 4 } else { 0 },
-        flags: 2,
-        gradient: if dark { 0xcc202020 } else { 0xccf3f3f3 },
+        state: if gradient.is_some() { 4 } else { 0 },
+        flags: if gradient.is_some() { 2 } else { 0 },
+        gradient: gradient.unwrap_or_default(),
         animation: 0,
     };
     let mut attr = Attribute {
@@ -112,4 +135,12 @@ fn legacy_acrylic(hwnd: HWND, dark: bool, enabled: bool) {
             apply(hwnd, &mut attr);
         }
     }
+}
+
+#[test]
+fn glass_blur_threshold_and_tint() {
+    assert_eq!(glass_gradient(true, 0.05), None);
+    assert_eq!(glass_gradient(false, 0.15), None);
+    assert_eq!(glass_gradient(true, 0.151), Some(0x041a1614));
+    assert_eq!(glass_gradient(false, 1.), Some(0x58faf6f4));
 }

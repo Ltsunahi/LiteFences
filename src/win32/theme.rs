@@ -45,6 +45,7 @@ impl ColorRgba {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FluentPalette {
+    pub opacity: f32,
     pub is_dark: bool,
     pub high_contrast: bool,
     pub liquid_glass: bool,
@@ -149,6 +150,7 @@ fn high_contrast_palette() -> FluentPalette {
     let text = color(COLOR_WINDOWTEXT);
     let accent = color(COLOR_HIGHLIGHT);
     FluentPalette {
+        opacity: 1.,
         high_contrast: true,
         liquid_glass: false,
         glass_sheen_top: window,
@@ -216,11 +218,11 @@ pub fn resolve_palette_for_backdrop(
     let glass = |dark, light| white.with_alpha(if is_dark { dark } else { light });
     let (surface_alpha, header_tint) = if liquid_glass {
         let alpha = if is_dark {
-            (opacity * 0.20).clamp(0.05, 0.34)
+            (opacity * 0.10).clamp(0.01, 0.18)
         } else {
-            (opacity * 0.28).clamp(0.08, 0.44)
+            (opacity * 0.14).clamp(0.02, 0.24)
         };
-        (alpha, glass(0.06 + opacity * 0.05, 0.18 + opacity * 0.14))
+        (alpha, glass(0.03 + opacity * 0.05, 0.08 + opacity * 0.12))
     } else {
         let surface_alpha = (opacity * if is_dark { 0.42 } else { 0.52 }).clamp(0.08, 0.72);
         let header_alpha = (opacity * if is_dark { 0.54 } else { 0.64 }).clamp(0.12, 0.82);
@@ -228,6 +230,7 @@ pub fn resolve_palette_for_backdrop(
     };
     FluentPalette {
         is_dark,
+        opacity,
         high_contrast: false,
         liquid_glass,
         glass_sheen_top: glass(0.09, 0.21),
