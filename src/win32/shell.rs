@@ -1,7 +1,9 @@
 use super::{to_wide, with_com};
 use crate::model::{
     icon_cache::{ICON_BYTES, ICON_SIZE},
-    icon_pixels::{is_corner_icon, needs_premultiply, resample_bgra_premultiplied},
+    icon_pixels::{
+        is_corner_icon, is_framed_small_icon, needs_premultiply, resample_bgra_premultiplied,
+    },
 };
 use std::{
     collections::HashSet,
@@ -189,8 +191,9 @@ fn decode_icon(info: &ICONINFO) -> Option<IconPixels> {
 
 fn normalize_icon(width: usize, height: usize, mut pixels: Vec<u8>) -> Option<IconPixels> {
     // 没有有效透明度的工厂位图交由带掩码的 HICON 路径处理。
-    if !pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
+    if !pixels.as_chunks::<4>().0.iter().any(|[_, _, _, a]| *a != 0)
         || is_corner_icon(&pixels, width, height)
+        || is_framed_small_icon(&pixels, width, height)
     {
         return None;
     }

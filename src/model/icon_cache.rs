@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-const MAGIC: &[u8; 8] = b"LFIC\x03\x00\x00\x00";
+const MAGIC: &[u8; 8] = b"LFIC\x04\x00\x00\x00";
 pub const ICON_SIZE: u32 = 128;
 pub const ICON_BYTES: usize = (ICON_SIZE as usize) * (ICON_SIZE as usize) * 4;
 const MAX_KEY: usize = 128 * 1024;
@@ -234,7 +234,7 @@ mod tests {
     fn old_cache_is_ignored_and_rebuilt() -> io::Result<()> {
         assert_eq!((ICON_SIZE, ICON_BYTES), (128, 65_536));
         let file = path("legacy");
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             let mut header = *b"LFIC\x00\x00\x00\x00\x00\x00\x00\x00";
             header[4] = version;
             fs::write(&file, header)?;
@@ -243,7 +243,7 @@ mod tests {
         let mut cache = IconCache::load(&file);
         cache.put("new".into(), 1, 2, vec![42; ICON_BYTES]);
         cache.save(&file)?;
-        assert!(fs::read(&file)?.starts_with(b"LFIC\x03\x00\x00\x00"));
+        assert!(fs::read(&file)?.starts_with(b"LFIC\x04\x00\x00\x00"));
         assert_eq!(
             IconCache::read(&file)?.get("new", 1, 2).map(<[u8]>::len),
             Some(ICON_BYTES)
