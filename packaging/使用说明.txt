@@ -1,4 +1,4 @@
-LiteFences v0.4.0 · Windows 11 原生桌面分组
+LiteFences v1.0.0 · Windows 11 原生桌面分组
 
 从开始菜单或桌面启动 LiteFences。分组和文件夹入口直接显示在桌面上。
 右键托盘图标。Fluent 托盘菜单按「外观」「行为」「布局与数据」「快捷键」「更新」分类。在「语言」中可选自动、简体中文或 English。

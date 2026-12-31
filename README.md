@@ -1,12 +1,12 @@
 <div align="center">
   <img src="docs/images/logo.svg" width="84" height="84" alt="LiteFences">
-  <h1>LiteFences · v0.4.0</h1>
+  <h1>LiteFences · v1.0.0</h1>
   <p>Windows 11 原生桌面分组 · Rust + Win32 · 常驻托盘</p>
 </div>
 
 ## 快速开始
 
-安装 `LiteFences-0.4.0-x64.msi`，或直接运行 `litefences.exe`。首次启动时，未归组的桌面图标会放进「其它」。
+安装 `LiteFences-1.0.0-x64.msi`，或直接运行 `litefences.exe`。首次启动时，未归组的桌面图标会放进「其它」。
 
 - **设置** 可从托盘图标单击打开，也可在托盘或分区空白处右键选择「设置…」。左侧切换六个页面，右侧滚轮浏览。拖动不透明度滑块可在桌面实时预览 5%–100% 的效果，松开保存。按 Esc 关闭设置窗口。
 - Fluent 托盘菜单按「外观」「行为」「布局与数据」「快捷键」「更新」分类。右键托盘图标可新建分组、刷新桌面、调整图标大小和透明度、切换语言（自动、简体中文、English）、设置开机启动。
@@ -68,7 +68,7 @@ cargo build --release --locked
 
 自检检查配置读写、共享图形设备、显示器工作区和布局，成功时末尾为 `failures=0`。发布版也会写入 `launcher.log`。隔离测试时可用 `LITEFENCES_DESKTOP_LOG_DIR` 指定配置和日志目录，用 `LITEFENCES_DESKTOP_INSTANCE` 区分实例。
 
-打包前安装 WiX 5 与 UI 扩展，运行以下命令生成 `dist\LiteFences-0.4.0-x64.msi`。
+打包前安装 WiX 5 与 UI 扩展，运行以下命令生成 `dist\LiteFences-1.0.0-x64.msi`。
 
 ```powershell
 dotnet tool install --global wix --version 5.*

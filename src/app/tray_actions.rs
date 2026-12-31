@@ -72,13 +72,13 @@ impl App {
             tray::TOGGLE => self.toggle_quick_hide(),
             tray::UNDO | tray::REDO => self.history(cmd == tray::REDO)?,
             tray::SAVE_LAYOUT => {
-                let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+                let mode = s.theme_mode;
                 if let Some(name) = dialog::prompt_text(
                     windows::Win32::Foundation::HWND(dialog_owner),
                     t("保存当前布局", "Save Current Layout"),
                     t("快照名称（可选）", "Snapshot name (optional)"),
                     "",
-                    dark,
+                    mode,
                 ) {
                     let label = name.trim();
                     self.capture_layout(if label.is_empty() {
@@ -146,13 +146,13 @@ impl App {
             tray::NEW => {
                 let mut name = format!("{} {}", t("新分组", "New fence"), self.config.groups.len());
                 if dialog_owner != self.hwnd {
-                    let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+                    let mode = s.theme_mode;
                     let Some(input) = dialog::prompt_text(
                         windows::Win32::Foundation::HWND(dialog_owner),
                         t("新建分组", "New Group"),
                         t("分组名称", "Group name"),
                         &name,
-                        dark,
+                        mode,
                     ) else {
                         return Ok(true);
                     };

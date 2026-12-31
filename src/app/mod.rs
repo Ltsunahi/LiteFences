@@ -988,15 +988,14 @@ impl App {
                     return Ok(());
                 };
                 let settings = &self.config.settings;
-                let dark =
-                    theme::resolve_palette(settings.theme_mode, settings.fence_opacity).is_dark;
+                let mode = settings.theme_mode;
                 let mut initial = format!("{} {}", t("新分组", "New Group"), n);
                 while let Some(value) = dialog::prompt_text(
                     owner,
                     i18n::new_group_and_move(),
                     t("输入分组名称", "Enter a group name"),
                     &initial,
-                    dark,
+                    mode,
                 ) {
                     let name = value.trim();
                     if name.is_empty() || self.config.groups.iter().any(|g| g.name == name) {
@@ -1061,13 +1060,13 @@ impl App {
                     return Ok(());
                 };
                 let s = &self.config.settings;
-                let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+                let mode = s.theme_mode;
                 if let Some(name) = dialog::prompt_text(
                     owner,
                     t("重命名", "Rename"),
                     t("输入新名称", "Enter a new name"),
                     &label,
-                    dark,
+                    mode,
                 ) {
                     self.edit_item(&path, |c, p| groups::set_item_name(c, p, name))?;
                 }
@@ -1114,12 +1113,11 @@ impl App {
                     )
                 };
                 let settings = &self.config.settings;
-                let dark =
-                    theme::resolve_palette(settings.theme_mode, settings.fence_opacity).is_dark;
+                let mode = settings.theme_mode;
                 let Some(owner) = self.windows.borrow().get(id).map(|w| w.hwnd()) else {
                     return Ok(());
                 };
-                if let Some(value) = dialog::prompt_text(owner, title, prompt, &initial, dark) {
+                if let Some(value) = dialog::prompt_text(owner, title, prompt, &initial, mode) {
                     let name = value.trim();
                     self.edit(|c| {
                         if rules {
@@ -1471,14 +1469,14 @@ impl App {
                 &mut self.active_hotkeys.hide,
             )
         };
-        let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+        let mode = s.theme_mode;
         let Some(keys) = dialog::prompt_hotkey(
             windows::Win32::Foundation::HWND(dialog_owner),
             owner,
             title,
             old.0,
             old.1,
-            dark,
+            mode,
         ) else {
             return;
         };
