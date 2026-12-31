@@ -9,6 +9,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+pub const WM_APP_APP_FOREGROUND: u32 = WM_APP + 8;
 pub const WM_APP_DESKTOP_RAISED: u32 = WM_APP + 7;
 pub const WM_APP_QUICK_HIDE: u32 = WM_APP + 1;
 pub(crate) const CHECK_DESKTOP: u32 = WM_APP + 2;
@@ -28,10 +29,15 @@ unsafe extern "system" fn foreground(
     _: u32,
 ) {
     let target = DESKTOP_TARGET.get();
-    if !target.is_null() && super::desktop_host::is_desktop_root(hwnd) {
+    if !target.is_null() && !hwnd.is_invalid() {
+        let msg = if super::desktop_host::is_desktop_window(hwnd) {
+            WM_APP_DESKTOP_RAISED
+        } else {
+            WM_APP_APP_FOREGROUND
+        };
         // SAFETY: 仅向安装线程的控制器异步投递无指针消息。
         unsafe {
-            PostMessageW(target, WM_APP_DESKTOP_RAISED, 0, 0);
+            PostMessageW(target, msg, 0, 0);
         }
     }
 }
@@ -48,7 +54,7 @@ impl DesktopHook {
                 Some(foreground),
                 0,
                 0,
-                WINEVENT_OUTOFCONTEXT,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             )
         };
         if hook.is_invalid() {

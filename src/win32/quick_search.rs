@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::i18n::{self, t};
 use crate::model::{
-    config::Config,
+    config::{BackdropStyle, Config},
     groups,
     layout::quick_search_scale,
     rules::{SearchKey, disambiguate_labels, quick_matches},
@@ -31,6 +31,10 @@ use windows_sys::Win32::{
 pub(super) fn row_bounds(index: usize, width: f32, scale: f32) -> [f32; 4] {
     let y = (62. + 48. * index as f32) * scale;
     [9. * scale, y, width - 9. * scale, y + 46. * scale]
+}
+
+fn search_palette(config: &Config) -> FluentPalette {
+    theme::resolve_palette_for_backdrop(config.settings.theme_mode, 0.92, BackdropStyle::Acrylic)
 }
 
 const UPDATE: u32 = WM_APP + 5;
@@ -129,11 +133,7 @@ impl QuickSearch {
         let (area, dpi) =
             desktop_host::monitor_area(windows::Win32::Graphics::Gdi::HMONITOR(monitor))
                 .unwrap_or_else(desktop_host::primary_work_area);
-        let palette = theme::resolve_palette_for_backdrop(
-            config.settings.theme_mode,
-            config.settings.fence_opacity,
-            config.settings.backdrop,
-        );
+        let palette = search_palette(config);
         let class = to_wide("LiteFencesQuickSearch");
         // SAFETY: 同一进程内注册固定窗口过程，类名在创建期间有效。
         let instance = unsafe { GetModuleHandleW(null()) };
@@ -274,19 +274,22 @@ impl QuickSearch {
         Ok(search)
     }
     pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
-        self.palette = theme::resolve_palette_for_backdrop(
-            config.settings.theme_mode,
-            config.settings.fence_opacity,
-            config.settings.backdrop,
-        );
+        self.palette = search_palette(config);
         dwm::apply_window_material(
             NativeWindow(self.window.hwnd),
-            config.settings.backdrop,
+            BackdropStyle::Acrylic,
             &self.palette,
             None,
         );
+        let text = if self.palette.high_contrast {
+            self.palette.text_primary
+        } else if self.palette.is_dark {
+            ColorRgba::rgb(255, 255, 255)
+        } else {
+            ColorRgba::rgb(26, 26, 26)
+        };
         COLORS.set((
-            self.palette.text_primary.to_colorref_bgr(),
+            text.to_colorref_bgr(),
             self.palette.search_field().to_colorref_bgr(),
         ));
         // SAFETY: 同步调用期间窗口和临时字符串均有效。

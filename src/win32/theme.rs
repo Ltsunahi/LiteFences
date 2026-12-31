@@ -69,10 +69,12 @@ pub struct FluentPalette {
 impl FluentPalette {
     // 原生 EDIT 只接受不透明的 COLORREF，深色主题不能直接使用白色玻璃高光。
     pub(super) fn search_field(&self) -> ColorRgba {
-        if self.liquid_glass {
-            self.surface_tint.with_alpha(1.)
+        if self.high_contrast {
+            self.surface_tint
+        } else if self.is_dark {
+            ColorRgba::rgb(43, 43, 48)
         } else {
-            self.header_tint.with_alpha(1.)
+            ColorRgba::rgb(255, 255, 255)
         }
     }
 

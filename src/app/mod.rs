@@ -65,6 +65,7 @@ pub fn log(message: &str) {
 const SAVE_ICONS: usize = 1;
 const RETRY_DEVICE: usize = 2;
 const DEVICE_REFRESH: usize = 3;
+const DESKTOP_SETTLE_TIMER: usize = 4;
 
 enum Action {
     UpdateResult,
@@ -73,6 +74,8 @@ enum Action {
     SearchHotkey,
     ToggleHotkey,
     DesktopRaised,
+    DesktopSettled,
+    AppForeground,
     Search,
     SearchEvent(FenceEvent),
     Resume,
@@ -99,7 +102,12 @@ fn queue(a: Action) {
 }
 unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER if matches!(w, SAVE_ICONS | RETRY_DEVICE | DEVICE_REFRESH) => {
+        WM_TIMER
+            if matches!(
+                w,
+                SAVE_ICONS | RETRY_DEVICE | DEVICE_REFRESH | DESKTOP_SETTLE_TIMER
+            ) =>
+        {
             // SAFETY: 当前控制器的一次性定时器。
             unsafe {
                 KillTimer(hwnd, w);
@@ -107,6 +115,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
             queue(match w {
                 SAVE_ICONS => Action::SaveIcons,
                 RETRY_DEVICE => Action::RetryDevice,
+                DESKTOP_SETTLE_TIMER => Action::DesktopSettled,
                 _ => Action::DevicesChanged,
             });
         }
@@ -129,6 +138,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         update::WM_APP_UPDATE_RESULT => queue(Action::UpdateResult),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::ToggleHotkey),
+        hooks::WM_APP_APP_FOREGROUND => queue(Action::AppForeground),
         hooks::WM_APP_DESKTOP_RAISED => queue(Action::DesktopRaised),
         hooks::WM_APP_QUICK_HIDE => queue(Action::DesktopDoubleClick),
         hooks::CHECK_DESKTOP => queue(Action::Check(w as i32, l as i32)),
@@ -193,7 +203,12 @@ impl Drop for Controller {
         hooks::unregister_hotkey(windows::Win32::Foundation::HWND(self.0), 1);
         // SAFETY: 控制器由创建线程独占。
         unsafe {
-            for id in [SAVE_ICONS, RETRY_DEVICE, DEVICE_REFRESH] {
+            for id in [
+                SAVE_ICONS,
+                RETRY_DEVICE,
+                DEVICE_REFRESH,
+                DESKTOP_SETTLE_TIMER,
+            ] {
                 KillTimer(self.0, id);
             }
             DestroyWindow(self.0);
@@ -706,6 +721,9 @@ impl App {
         self.hidden = !self.hidden;
         for w in self.windows.borrow().iter() {
             w.quick_show(!self.hidden);
+        }
+        if !self.hidden {
+            self.arrange_fences(host::is_desktop_foreground());
         }
         tray::update(self.hwnd, self.hidden);
     }
@@ -1582,6 +1600,19 @@ impl App {
     fn sync_desktop(&self) {
         host::toggle_native_desktop_icons(self.config.settings.takeover_desktop, &self.flag);
     }
+    fn arrange_fences(&self, above_desktop: bool) {
+        if self.hidden {
+            return;
+        }
+        // ShowWindow 可能同步分发消息，先释放窗口列表借用。
+        let hwnds: Vec<_> = self
+            .windows
+            .borrow()
+            .iter()
+            .map(FenceWindow::hwnd)
+            .collect();
+        host::arrange_desktop_fences(&hwnds, above_desktop);
+    }
     fn pin_visible(&self) {
         if !self.hidden {
             for w in self.windows.borrow().iter() {
@@ -1652,16 +1683,35 @@ impl App {
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
             Action::OpenSettings => self.open_settings()?,
             Action::Settings(action) => self.settings_action(action)?,
-            Action::DesktopRaised => self.pin_visible(),
+            Action::DesktopRaised => {
+                self.arrange_fences(true);
+                // SAFETY: 控制器存活，同一编号重置一次性计时，等待 Win+D 动画结束。
+                unsafe {
+                    SetTimer(self.hwnd, DESKTOP_SETTLE_TIMER, 60, None);
+                }
+            }
+            Action::DesktopSettled => {
+                if host::is_desktop_foreground() {
+                    self.arrange_fences(true);
+                }
+            }
+            Action::AppForeground => {
+                // SAFETY: 仅取消当前控制器的桌面定时器。
+                unsafe {
+                    KillTimer(self.hwnd, DESKTOP_SETTLE_TIMER);
+                }
+                self.arrange_fences(false);
+            }
             Action::ToggleHotkey => {
                 if !self.hidden
+                    && host::is_desktop_foreground()
                     && self
                         .windows
                         .borrow()
                         .iter()
                         .any(|w| w.obscured_by_desktop())
                 {
-                    self.pin_visible();
+                    self.arrange_fences(true);
                 } else {
                     self.toggle_quick_hide();
                 }
@@ -1673,7 +1723,6 @@ impl App {
             Action::Restart => {
                 tray::update(self.hwnd, self.hidden);
                 self.sync_desktop();
-                // 桌面所有者销毁时，已经收到 WM_DESTROY 的分区无法重新绑定。
                 if self.windows.borrow().iter().any(|w| !w.is_alive()) {
                     self.rebuild()?;
                 }
@@ -1868,6 +1917,8 @@ pub fn run(reset: bool) -> io::Result<()> {
                 Action::Settings(SettingsAction::Preview(_))
                     | Action::SaveIcons
                     | Action::DesktopRaised
+                    | Action::DesktopSettled
+                    | Action::AppForeground
                     | Action::Check(..)
             );
             match app.process(action) {

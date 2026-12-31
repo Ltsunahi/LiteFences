@@ -3,10 +3,7 @@ use std::{fs, path::Path};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::{
-            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-            Gdi::*,
-        },
+        Graphics::Gdi::*,
         System::Variant::VARIANT,
         UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
     },
@@ -82,87 +79,50 @@ pub fn is_foreground_fullscreen() -> bool {
         && rect.bottom >= screen.bottom
 }
 
-pub fn attach_to_desktop_owner(hwnd: HWND) {
-    let Some(root) = desktop_root() else { return };
-    // SAFETY: 分区是本线程的顶层 WS_POPUP，GWLP_HWNDPARENT 只更改所有者。
-    unsafe {
-        if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != root.0 as isize {
-            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, root.0 as isize);
-        }
-    }
-}
-
-pub fn detach_desktop_owner(hwnd: HWND) {
-    // SAFETY: 仅解除本线程顶层分区窗口的所有者关系。
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
-    }
-}
-
 pub fn pin_to_topmost(hwnd: HWND) {
-    detach_desktop_owner(hwnd);
     set_z_order(hwnd, HWND_TOPMOST);
 }
 
 pub fn unpin_from_topmost(hwnd: HWND) {
     set_z_order(hwnd, HWND_NOTOPMOST);
-    pin_to_desktop_bottom(hwnd);
+    arrange_desktop_fences(&[hwnd], is_desktop_foreground());
 }
 
-pub(super) fn is_desktop_root(hwnd: HWND) -> bool {
-    // SAFETY: 仅在前台窗口下查找桌面视图，普通应用无需枚举桌面宿主。
-    !hwnd.is_invalid()
-        && unsafe { FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), PCWSTR::null()) }
-            .is_ok()
-        && desktop_root() == Some(hwnd)
+pub(super) fn is_desktop_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    // SAFETY: 只查询窗口根节点和桌面视图，窗口消失时返回失败。
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    !root.is_invalid() && desktop_view(Some(root)).is_some()
+}
+
+pub fn is_desktop_foreground() -> bool {
+    // SAFETY: 仅获取当前前台窗口句柄。
+    is_desktop_window(unsafe { GetForegroundWindow() })
 }
 
 fn desktop_root() -> Option<HWND> {
-    desktop_view().map(|(root, _)| root)
+    desktop_view(None).map(|(root, _)| root)
 }
 
-pub fn desktop_anchor_insert_after() -> HWND {
-    let Some(mut current) = desktop_root() else {
-        return HWND_TOP;
-    };
-    // 跳过同进程窗口，避免分区互为锚点。限制步数以防遍历时层级变化。
-    for _ in 0..512 {
-        // SAFETY: 只查询相邻窗口，矩形、进程号和 DWM 属性均写入对应大小的局部变量。
+pub fn arrange_desktop_fences(hwnds: &[HWND], above_desktop: bool) {
+    let after = if above_desktop { HWND_TOP } else { HWND_BOTTOM };
+    for &hwnd in hwnds {
+        // SAFETY: 仅查询和恢复控制器传入的本线程分组窗口，不持有窗口状态借用。
         unsafe {
-            let Ok(prev) = GetWindow(current, GW_HWNDPREV) else {
-                break;
-            };
-            let mut pid = 0;
-            if GetWindowThreadProcessId(prev, Some(&mut pid)) == 0 {
-                break;
-            }
-            current = prev;
-            let mut rect = RECT::default();
-            if pid == std::process::id()
-                || !IsWindowVisible(prev).as_bool()
-                || IsIconic(prev).as_bool()
-                || GetWindowLongW(prev, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
-                || GetWindowRect(prev, &mut rect).is_err()
-                || rect.right <= rect.left
-                || rect.bottom <= rect.top
+            if !IsWindowVisible(hwnd).as_bool()
+                || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
             {
                 continue;
             }
-            let mut cloaked = 0u32;
-            if DwmGetWindowAttribute(
-                prev,
-                DWMWA_CLOAKED,
-                (&raw mut cloaked).cast(),
-                size_of::<u32>() as u32,
-            )
-            .is_ok()
-                && cloaked == 0
-            {
-                return prev;
+            if above_desktop && IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
+        set_z_order(hwnd, after);
     }
-    HWND_TOP
 }
 
 pub fn is_window_behind_desktop(hwnd: HWND) -> bool {
@@ -180,11 +140,6 @@ pub fn is_window_behind_desktop(hwnd: HWND) -> bool {
         current = next;
     }
     false
-}
-
-pub fn pin_to_desktop_bottom(hwnd: HWND) {
-    attach_to_desktop_owner(hwnd);
-    set_z_order(hwnd, desktop_anchor_insert_after());
 }
 
 fn set_z_order(hwnd: HWND, after: HWND) {
@@ -206,15 +161,12 @@ fn set_z_order(hwnd: HWND, after: HWND) {
 /// 仅可在 WM_WINDOWPOSCHANGING 中传入该消息独占可写的 WINDOWPOS 指针。
 pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
     // SAFETY: 消息分发期间由调用方保证 WINDOWPOS 有效。
-    if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() } {
-        // 显式取消置顶后再定位，纯几何变化无需重新查找桌面。
-        if pos.hwndInsertAfter != HWND_NOTOPMOST && !pos.flags.contains(SWP_NOZORDER) {
-            let anchor = desktop_anchor_insert_after();
-            // 显示桌面时目标和锚点都可能是 HWND_TOP，保留原请求。
-            if anchor != pos.hwnd && anchor != pos.hwndInsertAfter {
-                pos.hwndInsertAfter = anchor;
-            }
-        }
+    if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() }
+        && pos.hwndInsertAfter != HWND_NOTOPMOST
+        && !pos.flags.contains(SWP_NOZORDER)
+        && !is_desktop_foreground()
+    {
+        pos.hwndInsertAfter = HWND_BOTTOM;
     }
 }
 
@@ -223,7 +175,7 @@ pub fn register_taskbar_created_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
-fn desktop_view() -> Option<(HWND, HWND)> {
+fn desktop_view(candidate: Option<HWND>) -> Option<(HWND, HWND)> {
     // SAFETY: 只查询窗口句柄和进程号，输出指针指向局部变量。
     unsafe {
         let mut explorer = 0;
@@ -231,10 +183,21 @@ fn desktop_view() -> Option<(HWND, HWND)> {
         if explorer == 0 {
             return None;
         }
+        // 普通应用切到前台时无需枚举桌面宿主。
+        if let Some(hwnd) = candidate {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != explorer {
+                return None;
+            }
+        }
         for class in [w!("Progman"), w!("WorkerW")] {
             let mut after = None;
             while let Ok(root) = FindWindowExW(None, after, class, PCWSTR::null()) {
                 after = Some(root);
+                if candidate.is_some_and(|hwnd| hwnd != root) {
+                    continue;
+                }
                 let mut pid = 0;
                 GetWindowThreadProcessId(root, Some(&mut pid));
                 if pid != explorer {
@@ -253,7 +216,7 @@ fn desktop_view() -> Option<(HWND, HWND)> {
 }
 
 fn shell_view() -> Option<(HWND, HWND, HWND)> {
-    let (root, view) = desktop_view()?;
+    let (root, view) = desktop_view(None)?;
     // SAFETY: 仅查询桌面视图的子窗口，Explorer 重启期间允许列表暂时不存在。
     let list =
         unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null()) }.ok()?;

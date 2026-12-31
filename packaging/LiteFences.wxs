@@ -3,8 +3,8 @@
   LiteFences 的 MSI 打包定义（WiX v5 + WixToolset.UI 扩展）。
 
   特点：
-  - 按用户安装（perUser）：装到 %LOCALAPPDATA%\Programs\LiteFences，全程不需要管理员权限；
-  - 标准安装向导（欢迎 → 许可 → 进度 → 完成），已安装时再次双击进入「修复 / 卸载」维护界面；
+  - 按用户安装（perUser）：默认装到 %LOCALAPPDATA%\Programs\LiteFences，可改选当前用户有写入权限的目录；
+  - 标准安装向导（欢迎 → 许可 → 选择安装目录 → 确认 → 进度 → 完成），已安装时再次双击进入「修复 / 卸载」维护界面；
   - 开始菜单 + 桌面快捷方式，图标取自 exe 自身；
   - 升级用 MajorUpgrade：按前三段比较版本，允许同版本覆盖；
   - 卸载不会碰 %LOCALAPPDATA%\LiteFencesDesktop 里的用户配置。
@@ -38,8 +38,8 @@
     <Icon Id="AppIcon" SourceFile="$(var.SourceDir)\litefences.exe" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
-    <!-- 安装向导：欢迎 → 许可 → 进度 → 完成；再次运行同一 MSI 时提供修复/卸载。 -->
-    <ui:WixUI Id="WixUI_Minimal" />
+    <!-- 安装向导：欢迎 → 许可 → 选择安装目录 → 确认 → 进度 → 完成；再次运行同一 MSI 时提供修复/卸载。 -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
               Value="LiteFences 已安装。双击桌面或开始菜单里的「LiteFences」即可启动；以后要卸载，请到「设置 → 应用 → 已安装的应用」找 LiteFences。" />

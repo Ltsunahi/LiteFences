@@ -466,7 +466,19 @@ impl FenceSurface {
                 loader(path, row.custom_icon.as_deref())
             })?;
         }
-        self.prepare_glass(p)?;
+        let (surface, border) = if p.high_contrast {
+            (p.surface_tint, p.border)
+        } else if p.is_dark {
+            (
+                ColorRgba::rgb(24, 24, 28).with_alpha(0.86),
+                ColorRgba::rgb(255, 255, 255).with_alpha(0.14),
+            )
+        } else {
+            (
+                ColorRgba::rgb(245, 245, 249).with_alpha(0.90),
+                ColorRgba::rgb(0, 0, 0).with_alpha(0.12),
+            )
+        };
         let dc = &self.dc;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         // SAFETY: 所有画刷及位图属于同一设备，绘制期间不退出。
@@ -488,10 +500,7 @@ impl FenceSurface {
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
 
-            dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
-            if let Some(g) = &self.glass {
-                dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
-            }
+            dc.FillRectangle(&rect(0., 0., w, h), ink(surface));
             dc.FillRoundedRectangle(
                 &round(rect(10. * d, 10. * d, w - 10. * d, 54. * d), 7. * d),
                 ink(p.search_field()),
@@ -601,11 +610,13 @@ impl FenceSurface {
                     },
                 );
             }
-            self.glass_rim(w, h, d);
-            // 无边框窗口可能不绘制 DWM 非客户区边框。
-            if p.high_contrast {
-                dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
-            }
+            let inset = 0.5 * d;
+            dc.DrawRoundedRectangle(
+                &round(rect(inset, inset, w - inset, h - inset), 8. * d),
+                ink(border),
+                d,
+                None,
+            );
             dc.EndDraw(None, None)?;
             self.chain.Present(1, DXGI_PRESENT(0)).ok()
         }
