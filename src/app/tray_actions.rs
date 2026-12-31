@@ -268,6 +268,9 @@ impl App {
             tray::SNAP_TO_EDGES | tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER | tray::AUTO_HIDE_TITLES
                 | 10..=13 | 20..=22 | 30..=32 | 50..=52 | 60..=63
         ) {
+            if matches!(cmd, 30..=32) && self.config.groups.iter().any(|g| g.frameless) {
+                self.rebuild()?;
+            }
             self.apply_settings();
             self.save();
             if matches!(cmd,10..=13|20..=22|50..=52|60..=63) {

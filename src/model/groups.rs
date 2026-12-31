@@ -80,6 +80,7 @@ pub fn custom_icon_for<'a>(c: &'a Config, path: &str) -> Option<&'a str> {
 
 pub fn new_group(name: String) -> GroupEntry {
     GroupEntry {
+        frameless: false,
         fallback: false,
         name,
         always_on_top: false,
@@ -96,13 +97,23 @@ pub fn new_group(name: String) -> GroupEntry {
 pub fn fallback_index(c: &Config) -> Option<usize> {
     c.groups
         .iter()
-        .position(|g| g.fallback)
-        .or_else(|| c.groups.iter().position(|g| g.name == "其它"))
+        .position(|g| !g.frameless && g.fallback)
+        .or_else(|| {
+            c.groups
+                .iter()
+                .position(|g| !g.frameless && g.name == "其它")
+        })
 }
 
 pub fn reset_layout(config: &mut Config, area: RectI, dpi: u32, counts: &[usize]) {
+    let counts: Vec<_> = counts
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !config.groups.get(*i).is_some_and(|g| g.frameless))
+        .map(|(_, n)| *n)
+        .collect();
     let positions = auto_place_fences_sized(
-        counts,
+        &counts,
         area,
         dpi,
         Density::from_str_lossy(&config.settings.density),
@@ -110,6 +121,7 @@ pub fn reset_layout(config: &mut Config, area: RectI, dpi: u32, counts: &[usize]
     let slots = config
         .groups
         .iter_mut()
+        .filter(|g| !g.frameless)
         .map(|g| &mut g.bounds)
         .chain(config.portals.iter_mut().map(|p| &mut p.bounds));
     for (slot, bounds) in slots.zip(positions) {
@@ -125,10 +137,24 @@ pub fn ensure_fallback(c: &mut Config) -> usize {
 }
 
 pub fn prepare(c: &mut Config, area: RectI, dpi: u32) -> usize {
+    remove_empty_icons(c);
+    for g in c.groups.iter_mut().filter(|g| g.frameless) {
+        g.collapsed = false;
+        g.bounds.get_or_insert_with(|| {
+            layout::frameless_icon_bounds(
+                area.x,
+                area.y,
+                area,
+                dpi,
+                Density::from_str_lossy(&c.settings.density),
+            )
+        });
+    }
     let fallback = ensure_fallback(c);
     let mut slots: Vec<_> = c
         .groups
         .iter_mut()
+        .filter(|g| !g.frameless)
         .map(|g| &mut g.bounds)
         .chain(c.portals.iter_mut().map(|p| &mut p.bounds))
         .collect();
@@ -163,7 +189,7 @@ pub fn destination(c: &Config, fallback: usize, label: &str, path: &str) -> usiz
         .or_else(|| {
             c.groups
                 .iter()
-                .position(|g| matches_rules(label, path, &g.rules))
+                .position(|g| !g.frameless && matches_rules(label, path, &g.rules))
         })
         .unwrap_or(fallback)
 }
@@ -174,7 +200,7 @@ pub fn apply_all_group_rules(
     fallback_idx: usize,
     candidates: &[(String, String)],
 ) -> usize {
-    if fallback_idx >= config.groups.len() {
+    if config.groups.get(fallback_idx).is_none_or(|g| g.frameless) {
         return 0;
     }
     let protected: HashSet<_> = config
@@ -193,7 +219,10 @@ pub fn apply_all_group_rules(
             continue;
         }
         if let Some((_, group)) = config.groups.iter_mut().enumerate().find(|(i, group)| {
-            *i != fallback_idx && !group.rules.is_empty() && matches_rules(name, path, &group.rules)
+            *i != fallback_idx
+                && !group.frameless
+                && !group.rules.is_empty()
+                && matches_rules(name, path, &group.rules)
         }) {
             group.paths.push(path.clone());
             moved.insert(k);
@@ -256,21 +285,26 @@ fn apply_all_group_rules_preserves_manual_and_hidden_items() {
     assert_eq!(c, before);
 }
 
+fn remove_empty_icons(c: &mut Config) {
+    c.groups.retain(|g| !g.frameless || !g.paths.is_empty());
+}
+
 pub fn attach(c: &mut Config, id: usize, path: String) {
-    if id >= c.groups.len() {
+    attach_files(c, id, &[path]);
+}
+
+pub fn attach_files(c: &mut Config, id: usize, paths: &[String]) {
+    if c.groups.get(id).is_none_or(|g| g.frameless) {
         return;
     }
-    let k = key(&path);
-    c.hidden.retain(|p| key(p) != k);
-    if !c.custom.iter().any(|p| key(p) == k) {
-        c.custom.push(path.clone());
+    for path in paths {
+        let k = key(path);
+        c.hidden.retain(|p| key(p) != k);
+        if !c.custom.iter().any(|p| key(p) == k) {
+            c.custom.push(path.clone());
+        }
     }
-    for group in &mut c.groups {
-        group.paths.retain(|p| key(p) != k);
-    }
-    if let Some(group) = c.groups.get_mut(id) {
-        group.paths.push(path);
-    }
+    move_to_group(c, id, paths);
 }
 
 /// 按窗口报告的失效路径清理，包括由规则归组、没有手动分配记录的项目。
@@ -306,6 +340,7 @@ pub fn prune_paths_from_group(
     if let Some(group) = config.groups.get_mut(group_idx) {
         group.paths.retain(|p| keep(p));
     }
+    remove_empty_icons(config);
     removed.len()
 }
 
@@ -316,6 +351,7 @@ pub fn remove(c: &mut Config, path: &str, desktop: bool) {
     for g in &mut c.groups {
         g.paths.retain(|p| key(p) != k);
     }
+    remove_empty_icons(c);
     if desktop && !c.hidden.iter().any(|p| key(p) == k) {
         c.hidden.push(path.into());
     }
@@ -399,41 +435,63 @@ pub fn detach_to_desktop(
     {
         return false;
     }
-    let base = match paths {
-        [path] => c
+    let density = Density::from_str_lossy(&c.settings.density);
+    let first = layout::frameless_icon_bounds(x, y, area, dpi, density);
+    if let [path] = paths
+        && let Some(group) = c.groups.get_mut(source)
+        && group.frameless
+        && matches!(group.paths.as_slice(), [only] if key(only) == key(path))
+    {
+        group.bounds = Some(first);
+        return true;
+    }
+
+    let mut pending = HashSet::new();
+    let paths: Vec<_> = paths.iter().filter(|p| pending.insert(key(p))).collect();
+    for group in &mut c.groups {
+        group.paths.retain(|p| !pending.contains(&key(p)));
+    }
+    remove_empty_icons(c);
+    // 靠近右边缘时整排左移，超出工作区宽度后换行。
+    let step = first.width.max(1);
+    let cols = (area.width / step).max(1) as usize;
+    let rows = paths.len().div_ceil(cols);
+    let span = step.saturating_mul(paths.len().min(cols) as i32);
+    let start_x = first.x.min(area.right().saturating_sub(span)).max(area.x);
+    let start_y = first
+        .y
+        .min(
+            area.bottom()
+                .saturating_sub(first.height.saturating_mul(rows as i32)),
+        )
+        .max(area.y);
+    for (idx, path) in paths.into_iter().enumerate() {
+        let base = c
             .items
             .iter()
             .find(|item| key(&item.path) == key(path))
             .map(label)
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path)),
-        _ => super::i18n::t("桌面", "Desktop"),
-    };
-    let mut name = base.to_owned();
-    let mut suffix = 2;
-    while c.groups.iter().any(|g| g.name == name) {
-        name = format!("{base} ({suffix})");
-        suffix += 1;
+            .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path));
+        let mut name = base.to_owned();
+        let mut suffix = 2;
+        while c.groups.iter().any(|g| key(&g.name) == key(&name)) {
+            name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        let mut group = new_group(name);
+        group.frameless = true;
+        group.paths.push(path.clone());
+        let cx = start_x
+            .saturating_add((idx % cols) as i32 * step)
+            .saturating_add(first.width / 2);
+        let cy = start_y
+            .saturating_add(((idx / cols) as i32).saturating_mul(first.height))
+            .saturating_add(first.height / 2);
+        group.bounds = Some(layout::frameless_icon_bounds(cx, cy, area, dpi, density));
+        c.groups.push(group);
     }
-    let density = Density::from_str_lossy(&c.settings.density);
-    let width = layout::compact_width(paths.len(), dpi, density);
-    let mut bounds = layout::fit_bounds_to_items(
-        FenceBounds {
-            width,
-            ..Default::default()
-        },
-        paths.len(),
-        area,
-        dpi,
-        density,
-    );
-    bounds.x = x.saturating_sub(bounds.width / 2);
-    bounds.y = y.saturating_sub(bounds.height / 2);
-    let mut group = new_group(name);
-    group.bounds = Some(layout::clamp_bounds(bounds, area, 1, 1));
-    let target = c.groups.len();
-    c.groups.push(group);
-    move_to_group(c, target, paths)
+    true
 }
 
 #[test]
@@ -471,6 +529,7 @@ fn detach_preserves_label_and_clamps_to_drop_monitor() {
     };
     assert_eq!(from.paths, ["C:/b.txt"]);
     assert_eq!(to.paths, paths);
+    assert!(to.frameless);
     assert_eq!(to.name, "资料 (2)");
     let Some(bounds) = to.bounds else {
         panic!("缺少位置")
@@ -486,14 +545,110 @@ fn detach_preserves_label_and_clamps_to_drop_monitor() {
         (-800, 450),
         (area, 96)
     ));
-    let Some(b) = c.groups.last().and_then(|g| g.bounds) else {
+    assert_eq!(c.groups.len(), 4);
+    assert!(c.groups[2].frameless && c.groups[3].frameless);
+    let Some(b) = c.groups[2].bounds else {
         panic!("缺少位置")
     };
     assert_eq!((b.x + b.width / 2, b.y + b.height / 2), (-800, 450));
+    assert_eq!(c.groups[3].bounds.unwrap().x, b.x + b.width);
+}
+
+#[test]
+fn moving_a_desktop_icon_reuses_its_group_until_reattached() {
+    let mut c = Config::default();
+    let area = RectI {
+        x: -1600,
+        y: 0,
+        width: 1600,
+        height: 900,
+    };
+    let paths = ["C:/a.txt".to_owned()];
+    let target = ensure_fallback(&mut c);
+    assert!(detach_to_desktop(
+        &mut c,
+        target,
+        &paths,
+        (-800, 450),
+        (area, 96)
+    ));
+    let name = c.groups[1].name.clone();
+    assert!(detach_to_desktop(
+        &mut c,
+        1,
+        &paths,
+        (-400, 300),
+        (area, 96)
+    ));
+    assert_eq!(c.groups.len(), 2);
+    assert_eq!(c.groups[1].name, name);
+    let moved = c.groups[1].bounds.unwrap();
+    assert_eq!(
+        (moved.x + moved.width / 2, moved.y + moved.height / 2),
+        (-400, 300)
+    );
+    reset_layout(&mut c, area, 96, &[0, 1]);
+    assert_eq!(c.groups[1].bounds, Some(moved));
+    assert!(move_to_group(&mut c, target, &paths));
+    assert_eq!(c.groups.len(), 1);
+    assert_eq!(c.groups[0].paths, paths);
+}
+
+#[test]
+fn desktop_icons_are_neither_fallback_nor_rule_targets() {
+    let mut c = Config::default();
+    let mut icon = new_group("其它".into());
+    icon.fallback = true;
+    icon.frameless = true;
+    icon.paths.push("a.txt".into());
+    icon.rules.push(".txt".into());
+    c.groups.push(icon);
+    let fallback = ensure_fallback(&mut c);
+    assert_eq!(fallback, 1);
+    assert_eq!(destination(&c, fallback, "b", "b.txt"), fallback);
+    let mut docs = new_group("文档".into());
+    docs.rules.push(".txt".into());
+    c.groups.push(docs);
+    assert_eq!(
+        apply_all_group_rules(
+            &mut c,
+            fallback,
+            &[("a".into(), "a.txt".into()), ("b".into(), "b.txt".into())]
+        ),
+        1
+    );
+    assert_eq!(c.groups[0].paths, ["a.txt"]);
+    assert_eq!(c.groups[2].paths, ["b.txt"]);
+}
+
+#[test]
+fn desktop_cleanup_preserves_batch_drop_target() {
+    let mut c = Config::default();
+    let area = RectI {
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+    };
+    let paths = ["a".into(), "b".into(), "c".into(), "d".into()];
+    c.groups.push(new_group("来源".into()));
+    assert!(detach_to_desktop(&mut c, 0, &paths, (399, 299), (area, 96)));
+    assert_eq!(c.groups.len(), 5);
+    for pair in c.groups[1..].windows(2) {
+        assert!(!RectI::from(pair[0].bounds.unwrap()).intersects(pair[1].bounds.unwrap().into()));
+    }
+    let target = ensure_fallback(&mut c);
+    attach_files(&mut c, target, &paths[..2]);
+    assert_eq!(c.groups.len(), 4);
+    assert_eq!(c.groups[3].paths, ["a", "b"]);
+    remove(&mut c, "c", true);
+    assert_eq!(prune_paths_from_group(&mut c, 1, &["d".into()]), 1);
+    assert_eq!(c.groups.len(), 2);
+    assert_eq!(c.hidden, ["c"]);
 }
 
 pub fn move_to_group(c: &mut Config, target: usize, paths: &[String]) -> bool {
-    if target >= c.groups.len() {
+    if c.groups.get(target).is_none_or(|g| g.frameless) {
         return false;
     }
     let mut pending: HashSet<_> = paths
@@ -522,6 +677,7 @@ pub fn move_to_group(c: &mut Config, target: usize, paths: &[String]) -> bool {
             changed = true;
         }
     }
+    remove_empty_icons(c);
     changed
 }
 

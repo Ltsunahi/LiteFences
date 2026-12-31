@@ -41,6 +41,9 @@ impl Runtime {
             }
             _ => (None, vec![]),
         };
+        if s.spec.frameless && item.is_none() {
+            return;
+        }
         let pinned = s.spec.always_on_top;
         let unlocked = !s.spec.settings.locked;
         let can_move =

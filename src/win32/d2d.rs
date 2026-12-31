@@ -84,6 +84,7 @@ pub struct FenceRenderItem<'a> {
     pub is_offline: bool,
 }
 pub struct FenceRenderState<'a> {
+    pub frameless: bool,
     pub title: &'a str,
     pub accent_override: Option<ColorRgba>,
     pub items: &'a [FenceRenderItem<'a>],
@@ -223,6 +224,11 @@ impl SearchInput<'_> {
             })
         }
     }
+}
+
+enum LabelShadow {
+    Glass(f32, ColorRgba),
+    Desktop(f32),
 }
 
 impl FenceSurface {
@@ -520,7 +526,7 @@ impl FenceSurface {
         font: &IDWriteTextFormat,
         r: D2D_RECT_F,
         c: ColorRgba,
-        shadow: Option<(f32, ColorRgba)>,
+        shadow: Option<LabelShadow>,
     ) {
         let utf16 = s.encode_utf16().collect::<Vec<_>>();
         // SAFETY: 字符缓冲区和矩形在同步绘制期间有效，画刷属于当前设备。
@@ -535,8 +541,27 @@ impl FenceSurface {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         };
-        if let Some((d, shade)) = shadow {
-            draw(rect(r.left, r.top + d, r.right, r.bottom + d), shade);
+        match shadow {
+            Some(LabelShadow::Glass(d, shade)) => {
+                draw(rect(r.left, r.top + d, r.right, r.bottom + d), shade)
+            }
+            Some(LabelShadow::Desktop(d)) => {
+                // 用半透明的偏移字形柔化投影，最后一遍白字保持像素对齐。
+                let dark = ColorRgba::rgb(0, 0, 0);
+                for (x, y, alpha) in [
+                    (-d, 0., 0.32),
+                    (d, 0., 0.32),
+                    (0., -d, 0.24),
+                    (0., 2. * d, 0.36),
+                    (0., d, 0.72),
+                ] {
+                    draw(
+                        rect(r.left + x, r.top + y, r.right + x, r.bottom + y),
+                        dark.with_alpha(alpha * c.a),
+                    );
+                }
+            }
+            None => {}
         }
         draw(r, c);
     }
@@ -588,7 +613,13 @@ impl FenceSurface {
                 &self.brush
             };
             let text = |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c| {
-                self.draw_label(s, font, r, c, glass.then(|| (d, glass_shadow(p, c))));
+                self.draw_label(
+                    s,
+                    font,
+                    r,
+                    c,
+                    glass.then(|| LabelShadow::Glass(d, glass_shadow(p, c))),
+                );
             };
             let pill = |bounds: D2D_RECT_F, radius, fill| {
                 let shape = round(
@@ -793,7 +824,11 @@ impl FenceSurface {
         let count = self.font(11.5 * d, FontStyle::Normal)?;
         let scale = layout.tiles.first().map_or(d, |r| r.height as f32 / 88.);
         let label = self.font(11.5 * scale, FontStyle::Tile)?;
-        let hint = if !state.rolled_up && state.items.is_empty() && layout.viewport.height > 24 {
+        let hint = if !state.frameless
+            && !state.rolled_up
+            && state.items.is_empty()
+            && layout.viewport.height > 24
+        {
             Some(self.font(13. * d, FontStyle::Hint)?)
         } else {
             None
@@ -809,7 +844,9 @@ impl FenceSurface {
         for (_, (_, item)) in visible() {
             self.cache_icon(item.path, icon_loader)?;
         }
-        self.prepare_glass(p)?;
+        if !state.frameless {
+            self.prepare_glass(p)?;
+        }
         let dc = &self.dc;
         let accent = state.accent_override.unwrap_or(p.accent);
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -823,16 +860,19 @@ impl FenceSurface {
             };
             let text =
                 |s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c: ColorRgba, shadow: bool| {
-                    let shade = (shadow && self.glass.is_some()).then(|| (d, glass_shadow(p, c)));
+                    let shade = (shadow && self.glass.is_some())
+                        .then(|| LabelShadow::Glass(d, glass_shadow(p, c)));
                     self.draw_label(s, font, r, c, shade);
                 };
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
-            dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
-            if let Some(g) = &self.glass {
-                dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
+            if !state.frameless {
+                dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
+                if let Some(g) = &self.glass {
+                    dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
+                }
             }
-            if state.show_header {
+            if !state.frameless && state.show_header {
                 dc.FillRectangle(&bounds(layout.header), ink(p.header_tint));
                 let highlight =
                     ColorRgba::rgb(255, 255, 255).with_alpha(if p.is_dark { 0.14 } else { 0.65 });
@@ -1022,7 +1062,7 @@ impl FenceSurface {
                 }
                 for (i, (tile, item)) in visible() {
                     let r = bounds(*tile);
-                    if state.insertion == Some(i) {
+                    if !state.frameless && state.insertion == Some(i) {
                         let left = r.left.round();
                         dc.FillRoundedRectangle(
                             &round(
@@ -1040,17 +1080,27 @@ impl FenceSurface {
                     let selected = state.selected_tiles.contains(&i);
                     if selected || state.hovered_tile == Some(i) {
                         let pill = round(r, 6. * d);
-                        self.pill(
-                            pill,
-                            if selected {
-                                p.tile_selected
+                        if state.frameless && !p.high_contrast {
+                            let fill = ColorRgba::rgb(220, 237, 255).with_alpha(if selected {
+                                0.32
                             } else {
-                                p.tile_hover
-                            },
-                            p,
-                            d,
-                        );
-                        if selected && self.glass.is_none() && !p.high_contrast {
+                                0.16
+                            });
+                            dc.FillRoundedRectangle(&pill, ink(fill));
+                        } else {
+                            self.pill(
+                                pill,
+                                if selected {
+                                    p.tile_selected
+                                } else {
+                                    p.tile_hover
+                                },
+                                p,
+                                d,
+                            );
+                        }
+                        if !state.frameless && selected && self.glass.is_none() && !p.high_contrast
+                        {
                             dc.DrawRoundedRectangle(&pill, ink(accent.with_alpha(0.55)), d, None);
                         }
                     }
@@ -1081,20 +1131,33 @@ impl FenceSurface {
                             ink(fill.with_alpha(fill.a * opacity)),
                         );
                     }
-                    if item.is_offline {
+                    if !state.frameless && item.is_offline {
                         let dot = offline_dot(icon, scale);
                         dc.FillEllipse(&dot, ink(p.text_secondary));
                         dc.DrawEllipse(&dot, ink(p.surface_tint), d, None);
                     }
-                    text(
-                        item.label,
-                        &label,
-                        rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale),
-                        p.item_text(selected || state.hovered_tile == Some(i), opacity),
-                        true,
-                    );
+                    let label_rect =
+                        rect(r.left, r.top + 55. * scale, r.right, r.top + 85. * scale);
+                    if state.frameless && !p.high_contrast {
+                        self.draw_label(
+                            item.label,
+                            &label,
+                            label_rect,
+                            ColorRgba::rgb(255, 255, 255).with_alpha(opacity),
+                            Some(LabelShadow::Desktop(d)),
+                        );
+                    } else {
+                        text(
+                            item.label,
+                            &label,
+                            label_rect,
+                            p.item_text(selected || state.hovered_tile == Some(i), opacity),
+                            true,
+                        );
+                    }
                 }
-                if let Some(r) = state.marquee
+                if !state.frameless
+                    && let Some(r) = state.marquee
                     && r.width > 0
                     && r.height > 0
                 {
@@ -1121,7 +1184,7 @@ impl FenceSurface {
                     );
                 }
                 dc.PopAxisAlignedClip();
-                if layout.max_scroll > 0 && layout.scrollbar.is_some() {
+                if !state.frameless && layout.max_scroll > 0 && layout.scrollbar.is_some() {
                     let len = layout.viewport.height as f32;
                     let thumb = layout.thumb_height as f32;
                     let y = top + (len - thumb) * layout.scroll_y as f32 / layout.max_scroll as f32;
@@ -1137,7 +1200,7 @@ impl FenceSurface {
                     );
                 }
             }
-            if state.drop_active {
+            if !state.frameless && state.drop_active {
                 dc.DrawRoundedRectangle(
                     &round(rect(d, d, w - d, h - d), 8. * d),
                     ink(state.accent_override.unwrap_or(p.drop_highlight)),
@@ -1145,9 +1208,11 @@ impl FenceSurface {
                     None,
                 );
             }
-            self.glass_rim(w, h, d);
+            if !state.frameless {
+                self.glass_rim(w, h, d);
+            }
             // 无边框窗口可能不绘制 DWM 非客户区边框。
-            if p.high_contrast {
+            if !state.frameless && p.high_contrast {
                 dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
             }
             dc.EndDraw(None, None)?;

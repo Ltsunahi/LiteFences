@@ -57,6 +57,31 @@ pub fn apply_window_material(
         }
         return;
     }
+    extend_frame(hwnd);
+    let material = match backdrop {
+        BackdropStyle::LiquidGlass => return,
+        BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        BackdropStyle::Mica => DWMSBT_MAINWINDOW,
+        BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
+    };
+    if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, material.0 as u32).is_err() {
+        apply_accent(hwnd, Some(if is_dark { 0xcc202020 } else { 0xccf3f3f3 }));
+    }
+}
+
+pub fn apply_frameless(hwnd: HWND) {
+    apply_accent(hwnd, None);
+    let _ = set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0 as u32);
+    let _ = set(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    let _ = set(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND.0 as u32,
+    );
+    extend_frame(hwnd);
+}
+
+fn extend_frame(hwnd: HWND) {
     let margins = MARGINS {
         cxLeftWidth: -1,
         cxRightWidth: -1,
@@ -66,15 +91,6 @@ pub fn apply_window_material(
     // SAFETY: 边距结构在同步调用期间有效。
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-    }
-    let material = match backdrop {
-        BackdropStyle::LiquidGlass => return,
-        BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
-        BackdropStyle::Mica => DWMSBT_MAINWINDOW,
-        BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
-    };
-    if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, material.0 as u32).is_err() {
-        apply_accent(hwnd, Some(if is_dark { 0xcc202020 } else { 0xccf3f3f3 }));
     }
 }
 

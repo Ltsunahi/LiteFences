@@ -122,6 +122,8 @@ pub struct ItemEntry {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GroupEntry {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub frameless: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fallback: bool,
     pub name: String,
@@ -310,6 +312,16 @@ mod tests {
         for kind in ["groups", "portals"] {
             assert!(json[kind][0].get("always_on_top").is_none());
         }
+    }
+
+    #[test]
+    fn frameless_legacy_and_round_trip() {
+        let mut g: GroupEntry = serde_json::from_str(r#"{"name":"旧分组"}"#).unwrap();
+        assert!(!g.frameless);
+        assert!(serde_json::to_value(&g).unwrap().get("frameless").is_none());
+        g.frameless = true;
+        let json = serde_json::to_string(&g).unwrap();
+        assert_eq!(serde_json::from_str::<GroupEntry>(&json).unwrap(), g);
     }
 
     #[test]

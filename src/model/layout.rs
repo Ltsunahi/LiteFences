@@ -150,9 +150,91 @@ fn column_stride(gap: i32, dpi: u32, density: Density) -> i32 {
     pixels(82. * density.scale(), dpi) + gap
 }
 
-pub(super) fn compact_width(count: usize, dpi: u32, density: Density) -> i32 {
-    let gap = pixels(6., dpi);
-    gap + count.min(4) as i32 * column_stride(gap, dpi, density)
+pub fn frameless_icon_bounds(
+    center_x: i32,
+    center_y: i32,
+    area: RectI,
+    dpi: u32,
+    density: Density,
+) -> FenceBounds {
+    let padding = pixels(3., dpi);
+    let width = pixels(82. * density.scale(), dpi).saturating_add(2 * padding);
+    let height = pixels(88. * density.scale(), dpi).saturating_add(2 * padding);
+    clamp_bounds(
+        FenceBounds {
+            x: center_x.saturating_sub(width / 2),
+            y: center_y.saturating_sub(height / 2),
+            width,
+            height,
+        },
+        area,
+        1,
+        1,
+    )
+}
+
+pub fn compute_frameless_layout(
+    width: i32,
+    height: i32,
+    dpi: u32,
+    item_count: usize,
+) -> FenceLayout {
+    let viewport = RectI {
+        x: 0,
+        y: 0,
+        width: width.max(0),
+        height: height.max(0),
+    };
+    let pad = pixels(3., dpi).min(viewport.width.min(viewport.height) / 4);
+    let tiles = (item_count > 0)
+        .then_some(RectI {
+            x: pad,
+            y: pad,
+            width: viewport.width - 2 * pad,
+            height: viewport.height - 2 * pad,
+        })
+        .into_iter()
+        .collect();
+    FenceLayout {
+        viewport,
+        tiles,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn desktop_icon_is_centered_and_clamped() {
+    let area = RectI {
+        x: -1000,
+        y: 0,
+        width: 1000,
+        height: 800,
+    };
+    let b = frameless_icon_bounds(-500, 400, area, 96, Density::Normal);
+    assert_eq!((b.x, b.y, b.width, b.height), (-544, 353, 88, 94));
+    let l = compute_frameless_layout(b.width, b.height, 96, 1);
+    assert_eq!(l.header, RectI::default());
+    assert_eq!(
+        l.viewport,
+        RectI {
+            x: 0,
+            y: 0,
+            width: 88,
+            height: 94
+        }
+    );
+    assert_eq!(
+        l.tiles,
+        [RectI {
+            x: 3,
+            y: 3,
+            width: 82,
+            height: 88
+        }]
+    );
+    assert_eq!(l.hit_test(44, 47), HitTarget::Tile(0));
+    let b = frameless_icon_bounds(i32::MIN, i32::MAX, area, 192, Density::Normal);
+    assert_eq!((b.x, b.y, b.width, b.height), (-1000, 612, 176, 188));
 }
 
 fn tile_columns(width: i32, gap: i32, dpi: u32, density: Density) -> usize {

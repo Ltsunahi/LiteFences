@@ -11,7 +11,7 @@ use crate::{
         config::*,
         groups,
         icon_cache::{ICON_SIZE, IconCache},
-        layout::{RectI, move_bounds_to_monitor},
+        layout::{Density, RectI, move_bounds_to_monitor},
         snapshots::{SnapshotStore, apply_snapshot},
         topology::{TopologyStore, topology_key},
         undo::UndoStack,
@@ -481,13 +481,18 @@ impl App {
             let monitors = &self.monitors;
             let areas: Vec<_> = monitors.iter().map(|&(area, _)| area).collect();
             let c = &mut self.config;
-            for b in c
+            let density = Density::from_str_lossy(&c.settings.density);
+            for (b, icon) in c
                 .groups
                 .iter_mut()
-                .filter_map(|g| g.bounds.as_mut())
-                .chain(c.portals.iter_mut().filter_map(|p| p.bounds.as_mut()))
+                .filter_map(|g| g.bounds.as_mut().map(|b| (b, g.frameless)))
+                .chain(
+                    c.portals
+                        .iter_mut()
+                        .filter_map(|p| p.bounds.as_mut().map(|b| (b, false))),
+                )
             {
-                *b = FenceWindow::fit_bounds(*b, &areas, monitors);
+                *b = FenceWindow::fit_bounds(*b, &areas, monitors, icon.then_some(density));
             }
         }
         let items = Self::items(&mut self.config, &mut self.desktop, fallback);
@@ -526,7 +531,12 @@ impl App {
         }
     }
     fn refresh(&mut self) -> io::Result<()> {
-        let rebuilding = self.windows.borrow().is_empty();
+        // 分组下标也是窗口和入口的事件编号。删除独立图标后，旧编号不能复用。
+        let count = self.windows.borrow().len();
+        if count != 0 && count != self.config.groups.len() + self.config.portals.len() {
+            return self.rebuild();
+        }
+        let rebuilding = count == 0;
         if let Err(e) = self.refresh_windows() {
             self.search = None;
             if rebuilding {
@@ -621,7 +631,9 @@ impl App {
                     portal.always_on_top,
                 )
             };
+        let frameless = self.config.groups.get(id).is_some_and(|g| g.frameless);
         let spec = FenceSpec {
+            frameless,
             always_on_top,
             is_default: groups::fallback_index(&self.config) == Some(id),
             id,
@@ -629,7 +641,7 @@ impl App {
             bounds: bounds.ok_or_else(|| {
                 io::Error::other(t("没有可用桌面工作区", "No desktop work area available"))
             })?,
-            rolled_up,
+            rolled_up: rolled_up && !frameless,
             opacity_override,
             backdrop_override,
             items,
@@ -904,9 +916,11 @@ impl App {
             return Ok(());
         }
         self.edit(|c| {
-            for path in paths {
-                groups::attach(c, id, path.to_string_lossy().into_owned());
-            }
+            let paths = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            groups::attach_files(c, id, &paths);
         })
     }
     fn record_geometry(&mut self, id: usize, bounds: FenceBounds, rolled_up: bool) {
@@ -931,7 +945,7 @@ impl App {
     fn fold_all(&mut self, rolled_up: bool) {
         let before = self.config.clone();
         for group in &mut self.config.groups {
-            group.collapsed = rolled_up;
+            group.collapsed = rolled_up && !group.frameless;
         }
         for portal in &mut self.config.portals {
             portal.collapsed = rolled_up;
@@ -1333,15 +1347,30 @@ impl App {
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect::<Vec<_>>();
                     let before = self.config.clone();
-                    if groups::detach_to_desktop(
-                        &mut self.config,
-                        id,
-                        &paths,
-                        (x, y),
-                        host::work_area_at_point(x, y),
-                    ) {
+                    let monitor = host::work_area_at_point(x, y);
+                    if groups::detach_to_desktop(&mut self.config, id, &paths, (x, y), monitor) {
+                        let moved = before
+                            .groups
+                            .get(id)
+                            .is_some_and(|g| g.frameless && g.paths.len() == 1)
+                            && before.groups.len() == self.config.groups.len();
                         self.undo.push((before, self.revision));
-                        self.rebuild()?;
+                        let positioned = moved
+                            && self
+                                .config
+                                .groups
+                                .get(id)
+                                .and_then(|g| g.bounds)
+                                .is_some_and(|bounds| {
+                                    self.windows.borrow().get(id).is_some_and(|w| {
+                                        w.move_to_monitor(bounds, monitor.1).is_ok()
+                                    })
+                                });
+                        if positioned {
+                            self.save_layout();
+                        } else {
+                            self.rebuild()?;
+                        }
                     }
                 } else if id - n < self.config.portals.len() && !paths.is_empty() {
                     shell::copy_files_to_desktop(

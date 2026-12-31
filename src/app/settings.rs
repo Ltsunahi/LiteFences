@@ -16,7 +16,7 @@ impl App {
             autostart: tray::is_autostart_enabled(),
             native_hidden: host::native_icons_hidden(),
             restore_on_exit: self.flag.is_file(),
-            group_count: self.config.groups.len(),
+            group_count: self.config.groups.iter().filter(|g| !g.frameless).count(),
             portal_count: self.config.portals.len(),
             hidden_count: self.config.hidden.len(),
             has_overrides: groups::has_appearance_overrides(&self.config),
@@ -71,7 +71,7 @@ impl App {
                     .map(FenceWindow::offline_paths)
                     .collect();
                 self.edit(|config| {
-                    for (id, items) in paths.iter().enumerate() {
+                    for (id, items) in paths.iter().enumerate().rev() {
                         groups::prune_paths_from_group(config, id, items);
                     }
                 })?;

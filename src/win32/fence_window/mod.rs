@@ -50,6 +50,7 @@ pub struct FenceItem {
 type GroupTargets = Rc<dyn Fn(usize) -> Vec<(usize, String)>>;
 
 pub struct FenceSpec {
+    pub frameless: bool,
     pub is_default: bool,
     pub always_on_top: bool,
     pub id: usize,
@@ -219,7 +220,9 @@ impl State {
     }
 
     fn title(&self) -> &str {
-        if self.spec.is_default && self.spec.title == "其它" {
+        if self.spec.frameless {
+            t("桌面", "Desktop")
+        } else if self.spec.is_default && self.spec.title == "其它" {
             t("其它", "Other")
         } else {
             &self.spec.title
@@ -242,15 +245,19 @@ impl State {
     fn layout(&mut self) {
         let b = self.spec.bounds;
         let folded = self.spec.rolled_up && !self.hover_unrolled && self.animation.is_none();
-        self.layout = compute_fence_layout(
-            b.width,
-            b.height,
-            self.dpi,
-            Density::from_str_lossy(&self.spec.settings.density),
-            self.spec.items.len(),
-            self.scroll_y,
-            folded,
-        );
+        self.layout = if self.spec.frameless {
+            compute_frameless_layout(b.width, b.height, self.dpi, self.spec.items.len())
+        } else {
+            compute_fence_layout(
+                b.width,
+                b.height,
+                self.dpi,
+                Density::from_str_lossy(&self.spec.settings.density),
+                self.spec.items.len(),
+                self.scroll_y,
+                folded,
+            )
+        };
         if !folded && self.animation.is_none() {
             self.scroll_y = self.layout.scroll_y;
             self.scroll_goal = self.scroll_goal.clamp(0, self.layout.max_scroll);
@@ -324,7 +331,12 @@ impl Drop for FenceWindow {
 }
 impl FenceWindow {
     /// 按目标屏幕的 DPI 限制展开尺寸，折叠时仍保留可恢复的高度。
-    pub fn fit_bounds(b: FenceBounds, areas: &[RectI], monitors: &[(RectI, u32)]) -> FenceBounds {
+    pub fn fit_bounds(
+        b: FenceBounds,
+        areas: &[RectI],
+        monitors: &[(RectI, u32)],
+        icon_density: Option<Density>,
+    ) -> FenceBounds {
         let fit = clamp_to_nearest_monitor(b, areas, 1, 1);
         let Some(&(area, dpi)) = monitors
             .iter()
@@ -333,6 +345,15 @@ impl FenceWindow {
             return fit;
         };
         let dpi = dpi.max(96);
+        if let Some(density) = icon_density {
+            return frameless_icon_bounds(
+                fit.x.saturating_add(fit.width / 2),
+                fit.y.saturating_add(fit.height / 2),
+                area,
+                dpi,
+                density,
+            );
+        }
         clamp_bounds(fit, area, (144 * dpi / 96) as i32, (72 * dpi / 96) as i32)
     }
     pub fn create(
@@ -471,8 +492,8 @@ impl FenceWindow {
         WINDOWS.with_borrow_mut(|map| map.insert(hwnd.0 as isize, hover.clone()));
         rt.restore_z_order();
         rt.material();
-        // 入口映射真实目录，不接收会被误认为复制文件的拖放。
-        if rt.state.borrow().spec.is_portal {
+        // 只有普通分组可以接收文件，入口和单图标窗口都不是归组目标。
+        if rt.state.borrow().spec.is_portal || rt.state.borrow().spec.frameless {
             return Ok(window);
         }
         drop_target::register_drop_target(
@@ -550,7 +571,7 @@ impl FenceWindow {
     }
     pub fn group_title(&self) -> Option<String> {
         let s = self.inner.state.borrow();
-        (!s.spec.is_portal).then(|| s.title().to_owned())
+        (!s.spec.is_portal && !s.spec.frameless).then(|| s.title().to_owned())
     }
     pub fn bounds(&self) -> FenceBounds {
         self.inner.state.borrow().spec.bounds
@@ -860,20 +881,28 @@ impl Runtime {
     }
     fn sync_border(&self) {
         let s = self.state.borrow();
+        if s.spec.frameless {
+            return;
+        }
         let (palette, focus_color) = (s.palette, s.focus_color());
         drop(s);
         dwm::apply_border(self.hwnd, &palette, focus_color);
     }
     fn material(&self) {
-        let (style, palette, focus_color) = {
+        let (style, palette, focus_color, frameless) = {
             let s = self.state.borrow();
             (
                 s.spec.backdrop_override.unwrap_or(s.spec.settings.backdrop),
                 s.palette,
                 s.focus_color(),
+                s.spec.frameless,
             )
         };
-        dwm::apply_window_material(self.hwnd, style, &palette, focus_color);
+        if frameless {
+            dwm::apply_frameless(self.hwnd);
+        } else {
+            dwm::apply_window_material(self.hwnd, style, &palette, focus_color);
+        }
         let dark = palette.is_dark;
         if let Some(tip) = &self.tooltip {
             tip.apply_theme(dark);
@@ -925,12 +954,14 @@ impl Runtime {
             .collect();
         let drop_active = s.drop_active || s.highlighted;
         let state = FenceRenderState {
+            frameless: s.spec.frameless,
             always_on_top: s.spec.always_on_top,
-            show_header: !s.spec.settings.auto_hide_titles
-                || s.spec.rolled_up
-                || s.fence_hovered
-                || drop_active
-                || s.spec.can_go_up,
+            show_header: !s.spec.frameless
+                && (!s.spec.settings.auto_hide_titles
+                    || s.spec.rolled_up
+                    || s.fence_hovered
+                    || drop_active
+                    || s.spec.can_go_up),
             title: s.title(),
             accent_override: if s.palette.high_contrast {
                 None
@@ -1088,6 +1119,9 @@ impl Runtime {
     }
     fn set_rolled_up(&self, rolled_up: bool) {
         let mut s = self.state.borrow_mut();
+        if s.spec.frameless {
+            return;
+        }
         let changed = s.spec.rolled_up != rolled_up || s.hover_unrolled;
         s.spec.rolled_up = rolled_up;
         s.hover_unrolled = false;
@@ -1228,16 +1262,24 @@ impl Runtime {
         let tile = press.tile;
         let id = s.spec.id;
         let target = WINDOWS.with_borrow(|all| all.get(&(hit.0 as isize)).and_then(Weak::upgrade));
-        if !release && target.is_none() {
+        // 短拖可能仍在原图标内，快速松手也可能没有经过窗口外的移动消息。
+        if target.is_none() || (release && hit == self.hwnd && s.spec.frameless) {
             let paths = dragged_tiles(&tile, &s.selected_tiles)
                 .iter()
                 .filter_map(|&i| s.spec.items.get(i))
                 .map(|item| item.path.clone())
                 .collect::<Vec<_>>();
-            s.press = None;
-            s.drag = None;
-            drop(s);
-            self.handoff_drag(id, &paths);
+            if release {
+                drop(s);
+                if hit == self.hwnd || desktop_host::is_point_on_empty_desktop(point.x, point.y) {
+                    (self.emit)(FenceEvent::DropToDesktop(id, paths, (point.x, point.y)));
+                }
+            } else {
+                s.press = None;
+                s.drag = None;
+                drop(s);
+                self.handoff_drag(id, &paths);
+            }
             return;
         }
         // 入口和锁定分组允许拖出文件，但不改变分组或排序。
@@ -1253,7 +1295,11 @@ impl Runtime {
         s.insertion = insertion;
         s.hovered_tile = None;
         let sibling = internal
-            && target.is_some_and(|rt| rt.hwnd != self.hwnd && !rt.state.borrow().spec.is_portal);
+            && target.is_some_and(|rt| {
+                rt.hwnd != self.hwnd
+                    && !rt.state.borrow().spec.is_portal
+                    && !rt.state.borrow().spec.frameless
+            });
         let event = if release && internal {
             let paths = s
                 .spec
@@ -1320,19 +1366,8 @@ impl Runtime {
         }
         // 释放捕获会同步回调，OLE 还会运行嵌套消息循环，此处已释放全部借用。
         self.release_capture();
-        if !matches!(drag_source::start_file_drag(paths), Ok(None)) || !self.alive.get() {
-            return;
-        }
-        let mut pt = POINT::default();
-        // SAFETY: 使用有效的屏幕坐标输出指针，仅查询命中窗口的句柄。
-        let hit = unsafe {
-            if GetCursorPos(&mut pt).is_err() {
-                return;
-            }
-            WindowFromPoint(pt)
-        };
-        if !WINDOWS.with_borrow(|all| all.contains_key(&(hit.0 as isize)))
-            && desktop_host::is_point_on_empty_desktop(pt.x, pt.y)
+        if let Ok(Some(pt)) = drag_source::start_file_drag(paths)
+            && self.alive.get()
         {
             (self.emit)(FenceEvent::DropToDesktop(id, paths.to_vec(), (pt.x, pt.y)));
         }
@@ -1514,7 +1549,7 @@ impl Runtime {
                 if repeated {
                     return true;
                 }
-                FenceEvent::DeleteItems(id, paths().collect(), shift)
+                FenceEvent::DeleteItems(id, paths().collect(), shift && !s.spec.frameless)
             }
             VK_RETURN if !ctrl && !shift && s.selected_tiles.len() > 1 => {
                 // 长按回车时只打开一批。
@@ -1776,7 +1811,7 @@ impl Runtime {
                 }
                 self.scrub(x, y);
             }
-            HitTarget::ContentEmpty => {
+            HitTarget::ContentEmpty if !s.spec.frameless => {
                 // SAFETY: 仅在按下时读取 Ctrl，回拖时沿用初始选区。
                 if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
                     s.selected_tiles.clear();
@@ -1814,6 +1849,9 @@ impl Runtime {
         }
         let s = self.state.borrow();
         let b = s.spec.bounds;
+        if s.spec.frameless {
+            return LRESULT(HTCLIENT as isize);
+        }
         // 滑块所在区域优先接收点击，最外侧仍可缩放。
         if s.over_back(pt.x, pt.y)
             || (pt.x < b.width - s.px(3)
@@ -1870,7 +1908,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         // 分组由应用统一管理，Alt+F4 不能单独销毁仍在使用的句柄。
         WM_CLOSE => {}
         WM_SETFOCUS | WM_KILLFOCUS => {
-            rt.state.borrow_mut().focused = msg == WM_SETFOCUS;
+            let mut s = rt.state.borrow_mut();
+            s.focused = msg == WM_SETFOCUS;
+            let cleared = !s.focused
+                && !s.menu_active
+                && s.drag.is_none()
+                && s.press.is_none()
+                && (!s.selected_tiles.is_empty() || s.selection_anchor.is_some());
+            if cleared {
+                s.selected_tiles.clear();
+                s.selection_anchor = None;
+            }
+            drop(s);
+            if cleared {
+                rt.invalidate();
+            }
             rt.sync_border();
         }
         WM_DESTROY => {
@@ -1914,6 +1966,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_NCHITTEST => return rt.hit(POINT { x, y }),
         WM_GETMINMAXINFO => {
             let s = rt.state.borrow();
+            if s.spec.frameless {
+                return default();
+            }
             // SAFETY: 此消息的 lParam 指向系统提供的尺寸约束。
             unsafe {
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
