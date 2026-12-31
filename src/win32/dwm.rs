@@ -28,6 +28,8 @@ pub fn apply_border(
         palette.border.to_colorref_bgr()
     } else if let Some(color) = focus_color {
         color.to_colorref_bgr()
+    } else if palette.liquid_glass {
+        DWMWA_COLOR_NONE
     } else {
         DWMWA_COLOR_DEFAULT
     };
@@ -65,7 +67,7 @@ pub fn apply_window_material(
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
     let material = match backdrop {
-        BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        BackdropStyle::LiquidGlass | BackdropStyle::Acrylic => DWMSBT_TRANSIENTWINDOW,
         BackdropStyle::Mica => DWMSBT_MAINWINDOW,
         BackdropStyle::MicaAlt => DWMSBT_TABBEDWINDOW,
     };

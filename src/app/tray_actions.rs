@@ -3,7 +3,8 @@ use super::*;
 
 impl App {
     pub(super) fn menu(&mut self) -> io::Result<bool> {
-        let icons = self.flag.is_file();
+        let takeover_active =
+            self.config.settings.takeover_desktop && host::native_icons_hidden().unwrap_or(true);
         let snapshot_path = config_dir().join("snapshots.json");
         let mut store = SnapshotStore::load_from_path(&snapshot_path).unwrap_or_else(|e| {
             log(&format!("读取布局快照失败 {e}"));
@@ -14,7 +15,7 @@ impl App {
             &self.config,
             &store.snapshots,
             self.hidden,
-            icons,
+            takeover_active,
             (self.undo.can_undo(), self.undo.can_redo()),
             &self.active_hotkeys,
         );
@@ -163,7 +164,11 @@ impl App {
                 }
             }
             tray::REFRESH => self.refresh()?,
-            tray::ICONS => host::toggle_native_desktop_icons(!icons, &self.flag),
+            tray::ICONS => {
+                s.takeover_desktop = !takeover_active;
+                self.save();
+                self.sync_desktop();
+            }
             tray::START => {
                 if !tray::set_autostart(!tray::is_autostart_enabled()) {
                     log("开机启动设置失败");
@@ -203,7 +208,7 @@ impl App {
                 shell::open_item(&config_dir());
             }
             tray::QUIT => return Ok(false),
-            10..=12 => s.backdrop = tray::MATERIALS[cmd - 10],
+            10..=13 => s.backdrop = tray::MATERIALS[cmd - 10],
             20..=22 => s.theme_mode = tray::THEMES[cmd - 20],
             50..=52 => s.lang = i18n::LANGUAGES[cmd - 50].into(),
             60..=63 => s.fence_opacity = tray::OPACITIES[cmd - 60],
@@ -213,11 +218,11 @@ impl App {
         if matches!(
             cmd,
             tray::SNAP_TO_EDGES | tray::LOCK_LAYOUT | tray::IGNORE_FULLSCREEN | tray::HOVER | tray::AUTO_HIDE_TITLES
-                | 10..=12 | 20..=22 | 30..=32 | 50..=52 | 60..=63
+                | 10..=13 | 20..=22 | 30..=32 | 50..=52 | 60..=63
         ) {
             self.apply_settings();
             self.save();
-            if matches!(cmd,20..=22|50..=52|60..=63) {
+            if matches!(cmd,10..=13|20..=22|50..=52|60..=63) {
                 self.refresh_search();
             }
         }

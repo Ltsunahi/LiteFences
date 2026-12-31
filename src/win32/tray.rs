@@ -126,7 +126,8 @@ pub const SEARCH: usize = 44;
 pub const AUTO_HIDE_TITLES: usize = 81;
 pub const HOVER: usize = 45;
 pub const REDO: usize = 43;
-pub const MATERIALS: [BackdropStyle; 3] = [
+pub const MATERIALS: [BackdropStyle; 4] = [
+    BackdropStyle::LiquidGlass,
     BackdropStyle::Acrylic,
     BackdropStyle::Mica,
     BackdropStyle::MicaAlt,
@@ -348,12 +349,7 @@ pub(crate) fn menu(
             t("全屏应用防误触", "Ignore Fullscreen Apps"),
             s.ignore_fullscreen,
         );
-        item(
-            behavior,
-            ICONS,
-            t("隐藏原生桌面图标", "Hide Native Desktop Icons"),
-            icons,
-        );
+        item(behavior, ICONS, i18n::takeover_desktop_label(), icons);
         item(
             behavior,
             START,

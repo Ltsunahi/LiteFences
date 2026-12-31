@@ -190,6 +190,11 @@ fn icons_hidden(list: HWND) -> Option<bool> {
     (style != 0).then_some(style & WS_VISIBLE.0 == 0)
 }
 
+pub fn native_icons_hidden() -> Option<bool> {
+    let (_, list) = find_desktop_shell_view()?;
+    icons_hidden(list)
+}
+
 /// 标记只代表本程序隐藏的图标，恢复时保留用户原有的隐藏设置。
 pub fn toggle_native_desktop_icons(hide: bool, flag_path: &Path) {
     let Some((view, list)) = find_desktop_shell_view() else {

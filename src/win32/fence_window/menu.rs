@@ -205,8 +205,8 @@ impl Runtime {
                     ]
                 };
                 let [light, balanced, frosted, solid] = i18n::opacity_labels();
-                let [acrylic, mica, alt] = i18n::material_labels();
-                let materials = [t("跟随全局", "Follow Global"), acrylic, mica, alt];
+                let [glass, acrylic, mica, alt] = i18n::material_labels();
+                let materials = [t("跟随全局", "Follow Global"), glass, acrylic, mica, alt];
                 let opacity_labels = [
                     t("跟随全局", "Follow Global"),
                     light,
@@ -342,7 +342,7 @@ impl Runtime {
                 8 if !portal => (self.emit)(FenceEvent::AddFiles(id)),
                 7 if portal => (self.emit)(FenceEvent::OpenPortalFolder(id)),
                 6 if can_go_up => (self.emit)(FenceEvent::GoRoot(id)),
-                28..=31 => (self.emit)(FenceEvent::SetBackdrop(
+                28..=32 => (self.emit)(FenceEvent::SetBackdrop(
                     id,
                     material_at(cmd as usize - MATERIAL_BASE),
                 )),

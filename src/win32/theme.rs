@@ -1,4 +1,4 @@
-use crate::model::config::ThemeMode;
+use crate::model::config::{BackdropStyle, ThemeMode};
 use windows::{
     Win32::{
         Foundation::FreeLibrary,
@@ -47,6 +47,12 @@ impl ColorRgba {
 pub struct FluentPalette {
     pub is_dark: bool,
     pub high_contrast: bool,
+    pub liquid_glass: bool,
+    pub glass_sheen_top: ColorRgba,
+    pub glass_rim_bright: ColorRgba,
+    pub glass_rim_mid: ColorRgba,
+    pub glass_rim_bottom: ColorRgba,
+    pub glass_pill_border: ColorRgba,
     pub highlight_text: ColorRgba,
     pub accent: ColorRgba,
     pub surface_tint: ColorRgba,
@@ -61,6 +67,15 @@ pub struct FluentPalette {
     pub fold_chevron: ColorRgba,
 }
 impl FluentPalette {
+    // 原生 EDIT 只接受不透明的 COLORREF，深色主题不能直接使用白色玻璃高光。
+    pub(super) fn search_field(&self) -> ColorRgba {
+        if self.liquid_glass {
+            self.surface_tint.with_alpha(1.)
+        } else {
+            self.header_tint.with_alpha(1.)
+        }
+    }
+
     pub(super) fn item_text(&self, highlighted: bool, opacity: f32) -> ColorRgba {
         if !self.high_contrast {
             self.text_primary.with_alpha(opacity)
@@ -135,6 +150,12 @@ fn high_contrast_palette() -> FluentPalette {
     let accent = color(COLOR_HIGHLIGHT);
     FluentPalette {
         high_contrast: true,
+        liquid_glass: false,
+        glass_sheen_top: window,
+        glass_rim_bright: text,
+        glass_rim_mid: text,
+        glass_rim_bottom: text,
+        glass_pill_border: text,
         is_dark: crate::model::color::is_dark_background(r, g, b),
         highlight_text: color(COLOR_HIGHLIGHTTEXT),
         accent,
@@ -152,6 +173,14 @@ fn high_contrast_palette() -> FluentPalette {
 }
 
 pub fn resolve_palette(mode: ThemeMode, fence_opacity: f32) -> FluentPalette {
+    resolve_palette_for_backdrop(mode, fence_opacity, BackdropStyle::default())
+}
+
+pub fn resolve_palette_for_backdrop(
+    mode: ThemeMode,
+    fence_opacity: f32,
+    backdrop: BackdropStyle,
+) -> FluentPalette {
     if query_high_contrast() {
         return high_contrast_palette();
     }
@@ -182,21 +211,49 @@ pub fn resolve_palette(mode: ThemeMode, fence_opacity: f32) -> FluentPalette {
     } else {
         0.85
     };
-    // 保留 DWM Acrylic/Mica 原生透光感，标题栏略深以衬托文字。
-    let surface_alpha = (opacity * if is_dark { 0.42 } else { 0.52 }).clamp(0.08, 0.72);
-    let header_alpha = (opacity * if is_dark { 0.54 } else { 0.64 }).clamp(0.12, 0.82);
+    let liquid_glass = backdrop == BackdropStyle::LiquidGlass;
+    let white = rgb(255, 255, 255);
+    let glass = |dark, light| white.with_alpha(if is_dark { dark } else { light });
+    let (surface_alpha, header_tint) = if liquid_glass {
+        let alpha = if is_dark {
+            (opacity * 0.20).clamp(0.05, 0.34)
+        } else {
+            (opacity * 0.28).clamp(0.08, 0.44)
+        };
+        (alpha, glass(0.06 + opacity * 0.05, 0.18 + opacity * 0.14))
+    } else {
+        let surface_alpha = (opacity * if is_dark { 0.42 } else { 0.52 }).clamp(0.08, 0.72);
+        let header_alpha = (opacity * if is_dark { 0.54 } else { 0.64 }).clamp(0.12, 0.82);
+        (surface_alpha, header.with_alpha(header_alpha))
+    };
     FluentPalette {
         is_dark,
         high_contrast: false,
+        liquid_glass,
+        glass_sheen_top: glass(0.09, 0.21),
+        glass_rim_bright: glass(0.48, 0.78),
+        glass_rim_mid: glass(0.10, 0.22),
+        glass_rim_bottom: glass(0.22, 0.42),
+        glass_pill_border: glass(0.32, 0.62),
         highlight_text: ink,
         accent,
         surface_tint: surface.with_alpha(surface_alpha),
-        header_tint: header.with_alpha(header_alpha),
+        header_tint,
         border: edge.with_alpha(if is_dark { 0.14 } else { 0.10 }),
         text_primary: ink,
         text_secondary: ink.with_alpha(0.72),
-        tile_hover: accent.with_alpha(if is_dark { 0.20 } else { 0.10 }),
-        tile_selected: accent.with_alpha(if is_dark { 0.36 } else { 0.22 }),
+        tile_hover: if liquid_glass {
+            glass(0.12, 0.30)
+        } else {
+            accent.with_alpha(if is_dark { 0.20 } else { 0.10 })
+        },
+        tile_selected: accent.with_alpha(if liquid_glass {
+            if is_dark { 0.28 } else { 0.18 }
+        } else if is_dark {
+            0.36
+        } else {
+            0.22
+        }),
         drop_highlight: accent.with_alpha(0.82),
         scrollbar: ink.with_alpha(0.45),
         fold_chevron: ink.with_alpha(0.80),

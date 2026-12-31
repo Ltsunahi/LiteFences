@@ -767,6 +767,7 @@ impl App {
         self.rebuild()?;
         if imported {
             self.apply_settings();
+            self.sync_desktop();
             self.bind_inputs();
         }
         Ok(())
@@ -828,6 +829,7 @@ impl App {
         if imported {
             self.revision.imports += 1;
             self.apply_settings();
+            self.sync_desktop();
             self.bind_inputs();
         }
         Ok(())
@@ -1505,6 +1507,9 @@ impl App {
         }
     }
 
+    fn sync_desktop(&self) {
+        host::toggle_native_desktop_icons(self.config.settings.takeover_desktop, &self.flag);
+    }
     fn pin_visible(&self) {
         if !self.hidden {
             for w in self.windows.borrow().iter() {
@@ -1552,6 +1557,7 @@ impl App {
             }
             Action::Resume | Action::DevicesChanged => {
                 if matches!(a, Action::Resume) {
+                    self.sync_desktop();
                     self.pin_visible();
                 }
                 // 盘符未变时原来的目录监听句柄也可能已失效。
@@ -1579,9 +1585,7 @@ impl App {
             }
             Action::Restart => {
                 tray::update(self.hwnd, self.hidden);
-                if self.flag.is_file() {
-                    host::toggle_native_desktop_icons(true, &self.flag);
-                }
+                self.sync_desktop();
                 self.pin_visible();
             }
         }
@@ -1708,7 +1712,7 @@ pub fn run(reset: bool) -> io::Result<()> {
         tray::migrate_autostart();
     }
     app.bind_inputs();
-    host::toggle_native_desktop_icons(false, &app.flag);
+    app.sync_desktop();
     app.maintenance();
     if app.config.settings.check_updates {
         app.update_check = Some(update::check(hwnd, true));

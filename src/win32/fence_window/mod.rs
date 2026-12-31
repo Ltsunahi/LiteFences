@@ -66,9 +66,10 @@ pub struct FenceSpec {
 }
 impl FenceSpec {
     fn palette(&self) -> FluentPalette {
-        theme::resolve_palette(
+        theme::resolve_palette_for_backdrop(
             self.settings.theme_mode,
             self.opacity_override.unwrap_or(self.settings.fence_opacity),
+            self.backdrop_override.unwrap_or(self.settings.backdrop),
         )
     }
 }
@@ -175,6 +176,7 @@ struct State {
     header_hovered: bool,
     back_button_hovered: bool,
     menu_button_hovered: bool,
+    fold_button_hovered: bool,
     hovered_tile: Option<usize>,
     selected_tiles: Vec<usize>,
     selection_anchor: Option<usize>,
@@ -406,6 +408,7 @@ impl FenceWindow {
             header_hovered: false,
             back_button_hovered: false,
             menu_button_hovered: false,
+            fold_button_hovered: false,
             hovered_tile: None,
             selected_tiles: vec![],
             selection_anchor: None,
@@ -695,8 +698,12 @@ impl FenceWindow {
         self.inner.invalidate();
     }
     pub fn set_backdrop(&self, backdrop: Option<BackdropStyle>) {
-        self.inner.state.borrow_mut().spec.backdrop_override = backdrop;
+        let mut s = self.inner.state.borrow_mut();
+        s.spec.backdrop_override = backdrop;
+        s.apply_theme();
+        drop(s);
         self.inner.material();
+        self.inner.invalidate();
     }
     pub fn set_opacity(&self, opacity: Option<f32>) {
         let mut s = self.inner.state.borrow_mut();
@@ -895,6 +902,7 @@ impl Runtime {
             locked: s.spec.settings.locked,
             back_button_hovered: s.back_button_hovered,
             menu_button_hovered: s.menu_button_hovered,
+            fold_button_hovered: s.fold_button_hovered,
             scrollbar_active: s.scrollbar_hovered || s.scrubbing,
             hovered_tile: s.hovered_tile,
             selected_tiles: &s.selected_tiles,
@@ -1502,6 +1510,7 @@ impl Runtime {
             let header = s.layout.header.contains(x, y);
             let scrollbar = target == HitTarget::Scrollbar;
             let menu = target == HitTarget::MenuButton;
+            let fold = target == HitTarget::FoldButton;
             let tile = match target {
                 HitTarget::Tile(i) => Some(i),
                 _ => None,
@@ -1512,11 +1521,13 @@ impl Runtime {
                 || header != s.header_hovered
                 || scrollbar != s.scrollbar_hovered
                 || menu != s.menu_button_hovered
+                || fold != s.fold_button_hovered
             {
                 s.back_button_hovered = back;
                 s.header_hovered = header;
                 s.scrollbar_hovered = scrollbar;
                 s.menu_button_hovered = menu;
+                s.fold_button_hovered = fold;
                 s.hovered_tile = tile;
                 self.invalidate();
             }
@@ -1897,6 +1908,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             s.header_hovered = false;
             s.scrollbar_hovered = false;
             s.menu_button_hovered = false;
+            s.fold_button_hovered = false;
             drop(s);
             rt.invalidate();
         }

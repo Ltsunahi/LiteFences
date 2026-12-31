@@ -58,6 +58,8 @@ pub struct SettingsSection {
     pub locked: bool,
     /// 多屏唤出位置策略：`cursor` / `primary`。
     pub monitor: String,
+    #[serde(default = "default_true")]
+    pub takeover_desktop: bool,
     pub backdrop: BackdropStyle,
     pub theme_mode: ThemeMode,
     #[serde(default = "default_true")]
@@ -96,6 +98,7 @@ impl Default for SettingsSection {
             ignore_fullscreen: true,
             locked: false,
             monitor: "cursor".into(),
+            takeover_desktop: true,
             backdrop: BackdropStyle::default(),
             theme_mode: ThemeMode::default(),
             hover_unroll: true,
@@ -175,6 +178,7 @@ pub struct FenceBounds {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackdropStyle {
     #[default]
+    LiquidGlass,
     Acrylic,
     Mica,
     MicaAlt,
@@ -413,10 +417,38 @@ mod tests {
     }
 
     #[test]
+    fn desktop_and_material_defaults_round_trip() {
+        let mut settings = SettingsSection::default();
+        assert_eq!(settings.backdrop, BackdropStyle::LiquidGlass);
+        assert!(settings.takeover_desktop);
+        for enabled in [true, false] {
+            settings.takeover_desktop = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["backdrop"], "LiquidGlass");
+            assert_eq!(json["takeover_desktop"], enabled);
+            assert_eq!(
+                serde_json::from_value::<SettingsSection>(json).unwrap(),
+                settings
+            );
+        }
+        for (name, style) in [
+            ("Acrylic", BackdropStyle::Acrylic),
+            ("Mica", BackdropStyle::Mica),
+            ("MicaAlt", BackdropStyle::MicaAlt),
+        ] {
+            let old: SettingsSection =
+                serde_json::from_value(serde_json::json!({"backdrop": name})).unwrap();
+            assert_eq!(old.backdrop, style);
+            assert!(old.takeover_desktop);
+        }
+    }
+
+    #[test]
     fn legacy_round_trip() {
         let mut c: Config = serde_json::from_str(LEGACY).unwrap();
         assert!(!c.settings.ignore_fullscreen);
-        assert_eq!(c.settings.backdrop, BackdropStyle::Acrylic);
+        assert_eq!(c.settings.backdrop, BackdropStyle::LiquidGlass);
+        assert!(c.settings.takeover_desktop);
         assert_eq!(c.settings.theme_mode, ThemeMode::System);
         assert!(c.settings.double_click_hide && c.settings.snap_to_edges);
         assert!(c.settings.hover_unroll);
@@ -432,6 +464,7 @@ mod tests {
         for key in [
             "search_hotkey_modifiers",
             "search_hotkey_key",
+            "takeover_desktop",
             "backdrop",
             "theme_mode",
             "hover_unroll",

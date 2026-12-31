@@ -78,8 +78,16 @@ pub fn quick_search_hint() -> &'static str {
     )
 }
 
-pub fn material_labels() -> [&'static str; 3] {
+pub fn takeover_desktop_label() -> &'static str {
+    t(
+        "接管原生桌面（自动隐藏桌面图标）",
+        "Take Over Native Desktop (Auto-Hide Icons)",
+    )
+}
+
+pub fn material_labels() -> [&'static str; 4] {
     [
+        t("液态玻璃", "Liquid Glass"),
         t("亚克力", "Acrylic"),
         t("云母", "Mica"),
         t("云母强调", "Mica Alt"),

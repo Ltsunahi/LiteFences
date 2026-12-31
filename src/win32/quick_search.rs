@@ -129,8 +129,11 @@ impl QuickSearch {
         let (area, dpi) =
             desktop_host::monitor_area(windows::Win32::Graphics::Gdi::HMONITOR(monitor))
                 .unwrap_or_else(desktop_host::primary_work_area);
-        let palette =
-            theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
+        let palette = theme::resolve_palette_for_backdrop(
+            config.settings.theme_mode,
+            config.settings.fence_opacity,
+            config.settings.backdrop,
+        );
         let class = to_wide("LiteFencesQuickSearch");
         // SAFETY: 同一进程内注册固定窗口过程，类名在创建期间有效。
         let instance = unsafe { GetModuleHandleW(null()) };
@@ -271,8 +274,11 @@ impl QuickSearch {
         Ok(search)
     }
     pub fn refresh(&mut self, config: &Config, fences: &[FenceWindow]) -> io::Result<()> {
-        self.palette =
-            theme::resolve_palette(config.settings.theme_mode, config.settings.fence_opacity);
+        self.palette = theme::resolve_palette_for_backdrop(
+            config.settings.theme_mode,
+            config.settings.fence_opacity,
+            config.settings.backdrop,
+        );
         dwm::apply_window_material(
             NativeWindow(self.window.hwnd),
             config.settings.backdrop,
@@ -281,7 +287,7 @@ impl QuickSearch {
         );
         COLORS.set((
             self.palette.text_primary.to_colorref_bgr(),
-            self.palette.header_tint.to_colorref_bgr(),
+            self.palette.search_field().to_colorref_bgr(),
         ));
         // SAFETY: 同步调用期间窗口和临时字符串均有效。
         unsafe {

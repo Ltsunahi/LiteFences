@@ -92,6 +92,7 @@ pub struct FenceRenderState<'a> {
     pub locked: bool,
     pub back_button_hovered: bool,
     pub menu_button_hovered: bool,
+    pub fold_button_hovered: bool,
     pub scrollbar_active: bool,
     pub hovered_tile: Option<usize>,
     pub marquee: Option<RectI>,
@@ -111,7 +112,14 @@ enum FontStyle {
     Hint,
 }
 
+struct GlassBrushes {
+    dark: bool,
+    sheen: ID2D1LinearGradientBrush,
+    rim: ID2D1LinearGradientBrush,
+}
+
 pub struct FenceSurface {
+    glass: Option<GlassBrushes>,
     shared: Rc<D2dShared>,
     chain: IDXGISwapChain1,
     _target: IDCompositionTarget,
@@ -204,6 +212,7 @@ impl FenceSurface {
                 chain,
                 _target: target,
                 visual,
+                glass: None,
                 brush: dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?,
                 dc,
                 icons: HashMap::new(),
@@ -341,6 +350,101 @@ impl FenceSurface {
         Ok(())
     }
 
+    // 渐变色只依赖明暗主题。尺寸变化时只更新终点，折叠动画也能复用画刷。
+    fn prepare_glass(&mut self, p: &FluentPalette) -> Result<()> {
+        if !p.liquid_glass || p.high_contrast {
+            self.glass = None;
+            return Ok(());
+        }
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let mut end = D2D1_ELLIPSE::default().point;
+        end.X = w;
+        end.Y = h;
+        let mut fade = end;
+        fade.X = 0.;
+        fade.Y *= 0.36;
+        // SAFETY: 渐变和画刷均在当前设备创建，色标数组在同步调用期间有效。
+        unsafe {
+            if let Some(g) = &self.glass
+                && g.dark == p.is_dark
+            {
+                g.sheen.SetEndPoint(fade);
+                g.rim.SetEndPoint(end);
+                return Ok(());
+            }
+            let target: &ID2D1RenderTarget = &self.dc;
+            let gradient = |end_point, stops: &[D2D1_GRADIENT_STOP]| {
+                let collection = target.CreateGradientStopCollection(
+                    stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                target.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Default::default(),
+                        endPoint: end_point,
+                    },
+                    None,
+                    &collection,
+                )
+            };
+            let stop = |position, c| D2D1_GRADIENT_STOP {
+                position,
+                color: color(c),
+            };
+            self.glass = Some(GlassBrushes {
+                dark: p.is_dark,
+                sheen: gradient(
+                    fade,
+                    &[
+                        stop(0., p.glass_sheen_top),
+                        stop(1., p.glass_sheen_top.with_alpha(0.)),
+                    ],
+                )?,
+                rim: gradient(
+                    end,
+                    &[
+                        stop(0., p.glass_rim_bright),
+                        stop(0.5, p.glass_rim_mid),
+                        stop(1., p.glass_rim_bottom),
+                    ],
+                )?,
+            });
+        }
+        Ok(())
+    }
+
+    fn pill(&self, mut shape: D2D1_ROUNDED_RECT, fill: ColorRgba, p: &FluentPalette, d: f32) {
+        if self.glass.is_some() {
+            let r = ((shape.rect.bottom - shape.rect.top) * 0.5).min(16. * d);
+            shape.radiusX = r;
+            shape.radiusY = r;
+        }
+        // SAFETY: 绘制在当前帧内完成，画刷与上下文属于同一设备。
+        unsafe {
+            self.brush.SetColor(&color(fill));
+            self.dc.FillRoundedRectangle(&shape, &self.brush);
+            if self.glass.is_some() {
+                self.brush.SetColor(&color(p.glass_pill_border));
+                self.dc.DrawRoundedRectangle(&shape, &self.brush, d, None);
+            }
+        }
+    }
+
+    fn glass_rim(&self, w: f32, h: f32, d: f32, p: &FluentPalette) {
+        let Some(g) = &self.glass else { return };
+        let width = 1.25 * d;
+        let inset = width / 2.;
+        let edge = round(rect(inset, inset, w - inset, h - inset), 8. * d);
+        // SAFETY: 画刷属于当前上下文，矩形和线段坐标在调用期间有效。
+        unsafe {
+            self.dc.DrawRoundedRectangle(&edge, &g.rim, width, None);
+            self.brush.SetColor(&color(p.glass_rim_bottom));
+            self.dc
+                .FillRectangle(&rect(9. * d, 1.5 * d, w - 9. * d, 2.25 * d), &self.brush);
+        }
+    }
+
     pub(super) fn render_search(
         &mut self,
         rows: &[&super::quick_search::SearchRow],
@@ -364,6 +468,7 @@ impl FenceSurface {
                 loader(path, row.custom_icon.as_deref())
             })?;
         }
+        self.prepare_glass(p)?;
         let dc = &self.dc;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         // SAFETY: 所有画刷及位图属于同一设备，绘制期间不退出。
@@ -386,9 +491,12 @@ impl FenceSurface {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
 
             dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
+            if let Some(g) = &self.glass {
+                dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
+            }
             dc.FillRoundedRectangle(
                 &round(rect(10. * d, 10. * d, w - 10. * d, 54. * d), 7. * d),
-                ink(p.header_tint.with_alpha(1.)),
+                ink(p.search_field()),
             );
             dc.FillRectangle(&rect(15. * d, 52. * d, w - 15. * d, 54. * d), ink(p.accent));
             let point = |x, y| {
@@ -427,9 +535,11 @@ impl FenceSurface {
             for (i, row) in rows.iter().enumerate() {
                 let [left, y, right, bottom] = super::quick_search::row_bounds(i, w, d);
                 if i == selected {
-                    dc.FillRoundedRectangle(
-                        &round(rect(left, y, right, bottom), 6. * d),
-                        ink(p.tile_selected),
+                    self.pill(
+                        round(rect(left, y, right, bottom), 6. * d),
+                        p.tile_selected,
+                        p,
+                        d,
                     );
                     dc.FillRoundedRectangle(
                         &round(
@@ -440,7 +550,11 @@ impl FenceSurface {
                     );
                 }
                 let icon = rect(23. * d, y + 7. * d, 55. * d, y + 39. * d);
-                let opacity = if row.is_offline { 0.48 } else { 1. };
+                let opacity = if row.is_offline && !p.high_contrast {
+                    0.48
+                } else {
+                    1.
+                };
                 if let Some(bmp) = self.icons.get(&row.path) {
                     dc.DrawBitmap(
                         bmp,
@@ -489,6 +603,7 @@ impl FenceSurface {
                     },
                 );
             }
+            self.glass_rim(w, h, d, p);
             // 无边框窗口可能不绘制 DWM 非客户区边框。
             if p.high_contrast {
                 dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
@@ -525,6 +640,7 @@ impl FenceSurface {
         for (_, (_, item)) in visible() {
             self.cache_icon(item.path, icon_loader)?;
         }
+        self.prepare_glass(p)?;
         let dc = &self.dc;
         let accent = state.accent_override.unwrap_or(p.accent);
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -549,11 +665,16 @@ impl FenceSurface {
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             dc.FillRectangle(&rect(0., 0., w, h), ink(p.surface_tint));
+            if let Some(g) = &self.glass {
+                dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
+            }
             if state.show_header {
                 dc.FillRectangle(&bounds(layout.header), ink(p.header_tint));
                 let highlight =
                     ColorRgba::rgb(255, 255, 255).with_alpha(if p.is_dark { 0.14 } else { 0.65 });
-                dc.FillRectangle(&rect(8. * d, 0., w - 8. * d, 1.), ink(highlight));
+                if !p.liquid_glass && !p.high_contrast {
+                    dc.FillRectangle(&rect(8. * d, 0., w - 8. * d, 1.), ink(highlight));
+                }
                 if !state.rolled_up {
                     dc.FillRectangle(&rect(0., top, w, top + 1.), ink(p.border));
                 }
@@ -568,10 +689,7 @@ impl FenceSurface {
                     let button = header_back_button_rect(layout.header, state.dpi);
                     if button.width > 0 {
                         if state.back_button_hovered {
-                            dc.FillRoundedRectangle(
-                                &round(bounds(button), 8. * d),
-                                ink(p.tile_hover),
-                            );
+                            self.pill(round(bounds(button), 8. * d), p.tile_hover, p, d);
                         }
                         let cx = button.x as f32 + button.width as f32 / 2.;
                         let cy = button.y as f32 + button.height as f32 / 2.;
@@ -612,7 +730,11 @@ impl FenceSurface {
                     dc.FillRoundedRectangle(&body, ink(accent));
                     dc.FillRectangle(
                         &rect(x + 2. * d, y - 2. * d, x + 14. * d, y - d),
-                        ink(highlight),
+                        ink(if p.high_contrast {
+                            p.highlight_text
+                        } else {
+                            highlight
+                        }),
                     );
                     x += 22. * d;
                 }
@@ -663,9 +785,11 @@ impl FenceSurface {
                     }
                     if state.menu_button_hovered {
                         let r = 13. * d;
-                        dc.FillRoundedRectangle(
-                            &round(rect(cx - r, cy - r, cx + r, cy + r), 6. * d),
-                            ink(p.tile_hover),
+                        self.pill(
+                            round(rect(cx - r, cy - r, cx + r, cy + r), 6. * d),
+                            p.tile_hover,
+                            p,
+                            d,
                         );
                     }
                     for dx in [-5., 0., 5.] {
@@ -684,6 +808,16 @@ impl FenceSurface {
                     }
                 }
                 let cx = (fold + w) / 2.;
+                if state.fold_button_hovered && self.glass.is_some() {
+                    let r = 13. * d;
+                    let cy = top / 2.;
+                    self.pill(
+                        round(rect(cx - r, cy - r, cx + r, cy + r), r),
+                        p.tile_hover,
+                        p,
+                        d,
+                    );
+                }
                 let dy = if state.rolled_up { 2. * d } else { -2. * d };
                 for dx in [-4.5, 4.5] {
                     dc.DrawLine(
@@ -734,15 +868,17 @@ impl FenceSurface {
                     let selected = state.selected_tiles.contains(&i);
                     if selected || state.hovered_tile == Some(i) {
                         let pill = round(r, 6. * d);
-                        dc.FillRoundedRectangle(
-                            &pill,
-                            ink(if selected {
+                        self.pill(
+                            pill,
+                            if selected {
                                 p.tile_selected
                             } else {
                                 p.tile_hover
-                            }),
+                            },
+                            p,
+                            d,
                         );
-                        if selected {
+                        if selected && self.glass.is_none() && !p.high_contrast {
                             dc.DrawRoundedRectangle(&pill, ink(accent.with_alpha(0.55)), d, None);
                         }
                     }
@@ -753,7 +889,11 @@ impl FenceSurface {
                         cx + 24. * scale,
                         r.top + 52. * scale,
                     );
-                    let opacity = if item.is_offline { 0.48 } else { 1. };
+                    let opacity = if item.is_offline && !p.high_contrast {
+                        0.48
+                    } else {
+                        1.
+                    };
                     if let Some(bmp) = self.icons.get(item.path) {
                         dc.DrawBitmap(
                             bmp,
@@ -764,7 +904,7 @@ impl FenceSurface {
                             None,
                         );
                     } else {
-                        let fill = if item.is_dir {
+                        let fill = if item.is_dir && !p.high_contrast {
                             accent.with_alpha(0.3)
                         } else {
                             p.border
@@ -790,7 +930,9 @@ impl FenceSurface {
                     && r.width > 0
                     && r.height > 0
                 {
-                    dc.FillRectangle(&bounds(r), ink(p.accent.with_alpha(0.18)));
+                    if !p.high_contrast {
+                        dc.FillRectangle(&bounds(r), ink(p.accent.with_alpha(0.18)));
+                    }
                     // 描边居中，向内偏移半个线宽以对齐像素边界。
                     let stroke = d.min(r.width.min(r.height) as f32);
                     let half = stroke * 0.5;
@@ -801,7 +943,11 @@ impl FenceSurface {
                             r.right() as f32 - half,
                             r.bottom() as f32 - half,
                         ),
-                        ink(p.accent.with_alpha(0.85)),
+                        ink(if p.high_contrast {
+                            p.accent
+                        } else {
+                            p.accent.with_alpha(0.85)
+                        }),
                         stroke,
                         None,
                     );
@@ -831,6 +977,7 @@ impl FenceSurface {
                     None,
                 );
             }
+            self.glass_rim(w, h, d, p);
             // 无边框窗口可能不绘制 DWM 非客户区边框。
             if p.high_contrast {
                 dc.DrawRectangle(&rect(0.5, 0.5, w - 0.5, h - 0.5), ink(p.border), 1., None);
