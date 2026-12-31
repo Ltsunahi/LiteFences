@@ -1,5 +1,7 @@
 pub mod color;
 pub mod config;
+#[cfg(any(windows, test))]
+pub(crate) mod drag;
 pub mod groups;
 pub mod i18n;
 pub mod icon_cache;

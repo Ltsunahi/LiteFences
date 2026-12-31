@@ -1,6 +1,7 @@
 pub mod d2d;
 pub mod desktop_host;
 pub mod dialog;
+pub mod drag_source;
 pub mod drop_target;
 pub mod dwm;
 pub mod fence_window;

@@ -4,11 +4,12 @@ mod tooltip;
 
 use super::{
     d2d::*,
-    desktop_host, drop_target, dwm,
+    desktop_host, drag_source, drop_target, dwm,
     theme::{self, ColorRgba, FluentPalette},
 };
 use crate::model::{
     config::{BackdropStyle, FenceBounds, SettingsSection},
+    drag::dragged_tiles,
     i18n::t,
     layout::*,
     rules::find_typeahead_match,
@@ -147,7 +148,8 @@ struct Animation {
 struct TilePress {
     start: POINT,
     active: bool,
-    collapse_to: Option<usize>,
+    tile: usize,
+    collapse_on_click: bool,
 }
 struct Marquee {
     start: (i32, i32),
@@ -192,6 +194,15 @@ struct State {
     animation: Option<Animation>,
 }
 impl State {
+    fn clear_hover(&mut self) {
+        self.hovered_tile = None;
+        self.back_button_hovered = false;
+        self.header_hovered = false;
+        self.scrollbar_hovered = false;
+        self.menu_button_hovered = false;
+        self.fold_button_hovered = false;
+    }
+
     // 与配置保持一致，忽略折叠和临时展开动画的帧高度。
     fn persisted_bounds(&self) -> FenceBounds {
         FenceBounds {
@@ -1218,22 +1229,41 @@ impl Runtime {
         };
         press.active |= (x - press.start.x).abs() > dx || (y - press.start.y).abs() > dy;
         if !press.active {
-            if release && let Some(i) = press.collapse_to {
-                s.selected_tiles = vec![i];
+            if release && press.collapse_on_click {
+                s.selected_tiles = vec![press.tile];
             }
             return;
         }
+        let tile = press.tile;
+        let target = WINDOWS.with_borrow(|all| all.get(&(hit.0 as isize)).and_then(Weak::upgrade));
+        if !release && target.is_none() {
+            let paths = dragged_tiles(&tile, &s.selected_tiles)
+                .iter()
+                .filter_map(|&i| s.spec.items.get(i))
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>();
+            s.press = None;
+            s.drag = None;
+            drop(s);
+            self.handoff_drag(&paths);
+            return;
+        }
+        // 入口和锁定分组允许拖出文件，但不改变分组或排序。
+        let internal = !s.spec.is_portal && !s.spec.settings.locked;
         let id = s.spec.id;
         let insertion = match s.layout.hit_test(x, y) {
-            HitTarget::Tile(i) if hit == self.hwnd && !s.selected_tiles.contains(&i) => Some(i),
+            HitTarget::Tile(i)
+                if internal && hit == self.hwnd && !s.selected_tiles.contains(&i) =>
+            {
+                Some(i)
+            }
             _ => None,
         };
         s.insertion = insertion;
         s.hovered_tile = None;
-        let sibling = WINDOWS
-            .with_borrow(|all| all.get(&(hit.0 as isize)).and_then(Weak::upgrade))
-            .is_some_and(|rt| rt.hwnd != self.hwnd && !rt.state.borrow().spec.is_portal);
-        let event = if release {
+        let sibling = internal
+            && target.is_some_and(|rt| rt.hwnd != self.hwnd && !rt.state.borrow().spec.is_portal);
+        let event = if release && internal {
             let paths = s
                 .spec
                 .items
@@ -1268,11 +1298,42 @@ impl Runtime {
             (self.emit)(e);
         }
     }
-    fn highlight(target: Option<HWND>) {
+    fn windows() -> Vec<Rc<Self>> {
         // 提示窗口会同步回调，期间允许 WM_NCDESTROY 修改窗口表。
-        let windows =
-            WINDOWS.with_borrow(|all| all.values().filter_map(Weak::upgrade).collect::<Vec<_>>());
-        for rt in windows {
+        WINDOWS.with_borrow(|all| all.values().filter_map(Weak::upgrade).collect())
+    }
+
+    fn handoff_drag(&self, paths: &[PathBuf]) {
+        for rt in Self::windows() {
+            if !rt.alive.get() {
+                continue;
+            }
+            let mut s = rt.state.borrow_mut();
+            s.highlighted = false;
+            s.fence_hovered = s.menu_active;
+            s.clear_hover();
+            s.insertion = None;
+            let stop = s.edge_pointer.take().is_some()
+                && s.animation.is_none()
+                && s.scroll_y == s.scroll_goal;
+            drop(s);
+            if stop {
+                // SAFETY: 边缘滚动与动画共用计时器，仅在没有其他用途时停止。
+                unsafe {
+                    let _ = KillTimer(Some(rt.hwnd), TIMER);
+                }
+            }
+            rt.hide_tooltip();
+            rt.hover(false);
+            rt.invalidate();
+        }
+        // 释放捕获会同步回调，OLE 还会运行嵌套消息循环，此处已释放全部借用。
+        self.release_capture();
+        let _ = drag_source::start_file_drag(paths);
+    }
+
+    fn highlight(target: Option<HWND>) {
+        for rt in Self::windows() {
             if !rt.alive.get() {
                 continue;
             }
@@ -1486,6 +1547,9 @@ impl Runtime {
         drop(s);
         Self::highlight(None);
         self.invalidate();
+        self.release_capture();
+    }
+    fn release_capture(&self) {
         // SAFETY: 只释放本窗口仍然持有的鼠标捕获。
         unsafe {
             if GetCapture() == self.hwnd {
@@ -1665,24 +1729,22 @@ impl Runtime {
                 if ctrl && let Some(k) = selected {
                     s.selected_tiles.remove(k);
                 } else {
-                    let draggable = !s.spec.is_portal && !s.spec.settings.locked;
-                    if selected.is_none() || !draggable {
+                    if selected.is_none() {
                         if !ctrl {
                             s.selected_tiles.clear();
                         }
                         s.selected_tiles.push(i);
                     }
-                    if draggable {
-                        s.press = Some(TilePress {
-                            start: POINT { x, y },
-                            active: false,
-                            collapse_to: (!ctrl).then_some(i),
-                        });
-                        drop(s);
-                        // SAFETY: 按下时捕获以跟踪跨窗移动，越过阈值后才启动拖放。
-                        unsafe {
-                            SetCapture(self.hwnd);
-                        }
+                    s.press = Some(TilePress {
+                        start: POINT { x, y },
+                        active: false,
+                        tile: i,
+                        collapse_on_click: !ctrl,
+                    });
+                    drop(s);
+                    // SAFETY: 按下时捕获以跟踪跨窗移动，越过阈值后才启动拖放。
+                    unsafe {
+                        SetCapture(self.hwnd);
                     }
                 }
                 self.invalidate();
@@ -1940,14 +2002,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_MOUSELEAVE => {
             rt.set_fence_hovered(false);
             rt.hover(false);
-            let mut s = rt.state.borrow_mut();
-            s.hovered_tile = None;
-            s.back_button_hovered = false;
-            s.header_hovered = false;
-            s.scrollbar_hovered = false;
-            s.menu_button_hovered = false;
-            s.fold_button_hovered = false;
-            drop(s);
+            rt.state.borrow_mut().clear_hover();
             rt.invalidate();
         }
         WM_CHAR => rt.type_char(w.0 as u16),
