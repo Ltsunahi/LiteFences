@@ -423,10 +423,14 @@ impl App {
                     icon: None,
                 });
             }
-            result[i].push(FenceItem {
+            let Some(bucket) = result.get_mut(i) else {
+                continue;
+            };
+            bucket.push(FenceItem {
                 custom_icon: names
                     .get(&k)
-                    .and_then(|(i, _)| c.items[*i].icon.as_deref())
+                    .and_then(|(i, _)| c.items.get(*i))
+                    .and_then(|item| item.icon.as_deref())
                     .filter(|p| !p.trim().is_empty())
                     .map(PathBuf::from),
                 is_offline: !desktop.contains(&k) && !e.path.exists(),
@@ -436,7 +440,9 @@ impl App {
             });
         }
         for (i, name) in unnamed {
-            c.items[i].name = name;
+            if let Some(item) = c.items.get_mut(i) {
+                item.name = name;
+            }
         }
         c.items.extend(discovered);
         result
@@ -460,7 +466,9 @@ impl App {
         }
         let items = Self::items(&mut self.config, &mut self.desktop, fallback);
         for (i, items) in items.into_iter().enumerate() {
-            let g = &self.config.groups[i];
+            let Some(g) = self.config.groups.get(i) else {
+                continue;
+            };
             self.display(i, g.name.clone(), g.bounds, g.collapsed, items, false)?;
         }
         Ok(())
@@ -522,8 +530,9 @@ impl App {
         Ok(())
     }
     fn portal(&self, i: usize) -> io::Result<()> {
-        let p = &self.config.portals[i];
-        let dir = &self.dirs[i];
+        let Some((p, dir)) = self.config.portals.get(i).zip(self.dirs.get(i)) else {
+            return Ok(());
+        };
         let up = dir != Path::new(&p.dir);
         let title = if up || p.name.is_empty() {
             file_name(dir)
@@ -573,7 +582,12 @@ impl App {
                     group.always_on_top,
                 )
             } else {
-                let portal = &self.config.portals[id - self.config.groups.len()];
+                let Some(portal) = id
+                    .checked_sub(self.config.groups.len())
+                    .and_then(|i| self.config.portals.get(i))
+                else {
+                    return Ok(());
+                };
                 (
                     &portal.color,
                     portal.opacity,
@@ -867,12 +881,13 @@ impl App {
     fn record_geometry(&mut self, id: usize, bounds: FenceBounds, rolled_up: bool) {
         let n = self.config.groups.len();
         let before = self.config.clone();
-        if id < n {
-            let g = &mut self.config.groups[id];
+        if let Some(g) = self.config.groups.get_mut(id) {
             g.bounds = Some(bounds);
             g.collapsed = rolled_up;
-        } else {
-            let p = &mut self.config.portals[id - n];
+        } else if let Some(p) = id
+            .checked_sub(n)
+            .and_then(|i| self.config.portals.get_mut(i))
+        {
             p.bounds = Some(bounds);
             p.collapsed = rolled_up;
         }
@@ -907,9 +922,14 @@ impl App {
             FocusSibling { id, reverse } => {
                 let windows = self.windows.borrow();
                 let len = windows.len();
+                if id >= len {
+                    return Ok(());
+                }
                 for step in 1..len {
                     let offset = if reverse { len - step } else { step };
-                    let target = &windows[(id + offset) % len];
+                    let Some(target) = windows.get((id + offset) % len) else {
+                        continue;
+                    };
                     // SAFETY: 窗口列表在本线程持有有效句柄。
                     if unsafe { IsWindowVisible(target.hwnd().0) } != 0 {
                         target.focus();
@@ -919,7 +939,10 @@ impl App {
             }
             PruneOffline(id) => {
                 if id < n {
-                    let paths = self.windows.borrow()[id].offline_paths();
+                    let Some(paths) = self.windows.borrow().get(id).map(|w| w.offline_paths())
+                    else {
+                        return Ok(());
+                    };
                     self.edit(|c| {
                         groups::prune_paths_from_group(c, id, &paths);
                     })?;
@@ -947,7 +970,9 @@ impl App {
                 if from_id >= n || paths.is_empty() {
                     return Ok(());
                 }
-                let owner = self.windows.borrow()[from_id].hwnd();
+                let Some(owner) = self.windows.borrow().get(from_id).map(|w| w.hwnd()) else {
+                    return Ok(());
+                };
                 let settings = &self.config.settings;
                 let dark =
                     theme::resolve_palette(settings.theme_mode, settings.fence_opacity).is_dark;
@@ -1010,10 +1035,17 @@ impl App {
             Undo => self.history(false)?,
             Redo => self.history(true)?,
             RenameItem(id, path) => {
-                let Some(label) = self.windows.borrow()[id].item_label(&path) else {
+                let Some(label) = self
+                    .windows
+                    .borrow()
+                    .get(id)
+                    .and_then(|w| w.item_label(&path))
+                else {
                     return Ok(());
                 };
-                let owner = self.windows.borrow()[id].hwnd();
+                let Some(owner) = self.windows.borrow().get(id).map(|w| w.hwnd()) else {
+                    return Ok(());
+                };
                 let s = &self.config.settings;
                 let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
                 if let Some(name) = dialog::prompt_text(
@@ -1027,7 +1059,9 @@ impl App {
                 }
             }
             ChangeIcon(id, path) => {
-                let owner = self.windows.borrow()[id].hwnd();
+                let Some(owner) = self.windows.borrow().get(id).map(|w| w.hwnd()) else {
+                    return Ok(());
+                };
                 if let Some(ico) = dialog::pick_ico_file(owner, t("更换图标", "Change Icon")) {
                     self.edit_item(&path, |c, p| {
                         groups::set_item_icon(c, p, Some(ico.to_string_lossy().into_owned()))
@@ -1039,50 +1073,59 @@ impl App {
                 let rules = matches!(event, Rules(_));
                 let default = groups::fallback_index(&self.config) == Some(id);
                 let (title, prompt, initial) = if rules {
-                    if default || id >= n {
+                    let Some(group) = self.config.groups.get(id).filter(|_| !default) else {
                         return Ok(());
-                    }
+                    };
                     (
                         t("自动归组规则", "Auto-grouping rules"),
                         t(
                             "扩展名或关键词，用逗号分隔（如 .pdf, 会议）",
                             "Extensions or keywords, e.g. .pdf, meeting",
                         ),
-                        self.config.groups[id].rules.join(", "),
+                        group.rules.join(", "),
                     )
                 } else {
                     (
                         t("重命名分组", "Rename fence"),
                         t("输入新名称", "Enter a new name"),
-                        if id < n {
-                            self.config.groups[id].name.clone()
+                        if let Some(g) = self.config.groups.get(id) {
+                            g.name.clone()
+                        } else if let Some(p) =
+                            id.checked_sub(n).and_then(|i| self.config.portals.get(i))
+                        {
+                            p.name.clone()
                         } else {
-                            self.config.portals[id - n].name.clone()
+                            return Ok(());
                         },
                     )
                 };
                 let settings = &self.config.settings;
                 let dark =
                     theme::resolve_palette(settings.theme_mode, settings.fence_opacity).is_dark;
-                let owner = self.windows.borrow()[id].hwnd();
+                let Some(owner) = self.windows.borrow().get(id).map(|w| w.hwnd()) else {
+                    return Ok(());
+                };
                 if let Some(value) = dialog::prompt_text(owner, title, prompt, &initial, dark) {
                     let name = value.trim();
                     self.edit(|c| {
                         if rules {
-                            c.groups[id].rules = name
+                            let Some(g) = c.groups.get_mut(id) else {
+                                return;
+                            };
+                            g.rules = name
                                 .split([',', '，', ';', '；'])
                                 .map(str::trim)
                                 .filter(|v| !v.is_empty())
                                 .map(String::from)
                                 .collect();
                         } else if !name.is_empty() {
-                            if id >= n {
-                                c.portals[id - n].name = name.into();
-                            } else if c.groups[id].name != name
-                                && !c.groups.iter().any(|g| g.name == name)
+                            if let Some(p) = id.checked_sub(n).and_then(|i| c.portals.get_mut(i)) {
+                                p.name = name.into();
+                            } else if !c.groups.iter().any(|g| g.name == name)
+                                && let Some(g) = c.groups.get_mut(id)
                             {
-                                c.groups[id].fallback = default;
-                                c.groups[id].name = name.into();
+                                g.fallback = default;
+                                g.name = name.into();
                             }
                         }
                     })?;
@@ -1090,18 +1133,22 @@ impl App {
             }
             Accent(id, key) => self.edit(|c| {
                 let color = key.map(String::from);
-                if id < n {
-                    c.groups[id].color = color
-                } else {
-                    c.portals[id - n].color = color
+                if let Some(g) = c.groups.get_mut(id) {
+                    g.color = color;
+                } else if let Some(p) = id.checked_sub(n).and_then(|i| c.portals.get_mut(i)) {
+                    p.color = color;
                 }
             })?,
             Sort(id, mode) => self.edit(|c| {
                 use crate::model::rules::SortMode::*;
                 if id < n {
-                    groups::sort_group_items(c, id, [Name, Extension, Usage][mode]);
-                } else {
-                    c.portals[id - n].sort = ["folder", "name", "time"][mode].into();
+                    if let Some(&sort) = [Name, Extension, Usage].get(mode) {
+                        groups::sort_group_items(c, id, sort);
+                    }
+                } else if let Some(p) = id.checked_sub(n).and_then(|i| c.portals.get_mut(i))
+                    && let Some(&sort) = ["folder", "name", "time"].get(mode)
+                {
+                    p.sort = sort.into();
                 }
             })?,
             OpenItem(p) => self.launch([p], shell::open_item),
@@ -1120,10 +1167,13 @@ impl App {
             }
             SetBackdrop(id, backdrop) => {
                 let before = self.config.clone();
-                if id < n {
-                    self.config.groups[id].backdrop = backdrop;
-                } else {
-                    self.config.portals[id - n].backdrop = backdrop;
+                if let Some(g) = self.config.groups.get_mut(id) {
+                    g.backdrop = backdrop;
+                } else if let Some(p) = id
+                    .checked_sub(n)
+                    .and_then(|i| self.config.portals.get_mut(i))
+                {
+                    p.backdrop = backdrop;
                 }
                 if before != self.config {
                     self.undo.push((before, self.revision));
@@ -1135,10 +1185,13 @@ impl App {
             }
             SetAlwaysOnTop(id, pinned) => {
                 let before = self.config.clone();
-                if id < n {
-                    self.config.groups[id].always_on_top = pinned;
-                } else if let Some(portal) = self.config.portals.get_mut(id - n) {
-                    portal.always_on_top = pinned;
+                if let Some(g) = self.config.groups.get_mut(id) {
+                    g.always_on_top = pinned;
+                } else if let Some(p) = id
+                    .checked_sub(n)
+                    .and_then(|i| self.config.portals.get_mut(i))
+                {
+                    p.always_on_top = pinned;
                 }
                 if before != self.config {
                     self.undo.push((before, self.revision));
@@ -1150,10 +1203,13 @@ impl App {
             }
             SetOpacity(id, opacity) => {
                 let before = self.config.clone();
-                if id < n {
-                    self.config.groups[id].opacity = opacity;
-                } else {
-                    self.config.portals[id - n].opacity = opacity;
+                if let Some(g) = self.config.groups.get_mut(id) {
+                    g.opacity = opacity;
+                } else if let Some(p) = id
+                    .checked_sub(n)
+                    .and_then(|i| self.config.portals.get_mut(i))
+                {
+                    p.opacity = opacity;
                 }
                 if before != self.config {
                     self.undo.push((before, self.revision));
@@ -1185,7 +1241,10 @@ impl App {
                 let Some(index) = monitors.iter().position(|m| m.0 == area) else {
                     return Ok(());
                 };
-                let (next, next_dpi) = monitors[(index + 1) % monitors.len()];
+                let Some(&(next, next_dpi)) = monitors.get(index + 1).or_else(|| monitors.first())
+                else {
+                    return Ok(());
+                };
                 let bounds =
                     move_bounds_to_monitor(window.persisted_bounds(), area, dpi, next, next_dpi);
                 let rolled_up = window
@@ -1220,25 +1279,36 @@ impl App {
                 self.refresh()?;
             }
             AddFiles(id) if id < n => {
-                let owner = self.windows.borrow()[id].hwnd();
+                let Some(owner) = self.windows.borrow().get(id).map(|w| w.hwnd()) else {
+                    return Ok(());
+                };
                 self.add_files(id, dialog::pick_files(owner, i18n::add_files()))?;
             }
             Dropped(id, paths) if id < n => self.add_files(id, paths)?,
             AddFiles(..) | Dropped(..) | RemoveItems(..) => {}
             Delete(id) => {
-                self.undo.push((self.config.clone(), self.revision));
-                if id < n {
-                    self.config.groups.remove(id);
+                let before = self.config.clone();
+                if let Some(i) = id.checked_sub(n) {
+                    if self.config.portals.get(i).is_none() || self.dirs.get(i).is_none() {
+                        return Ok(());
+                    }
+                    self.config.portals.remove(i);
+                    self.dirs.remove(i);
                 } else {
-                    self.config.portals.remove(id - n);
-                    self.dirs.remove(id - n);
+                    self.config.groups.remove(id);
                 }
+                self.undo.push((before, self.revision));
                 self.rebuild()?;
             }
             EnterDirectory(id, path) => {
-                let i = id - n;
-                if path.parent() == Some(&self.dirs[i]) {
-                    self.dirs[i] = path;
+                let Some(i) = id.checked_sub(n) else {
+                    return Ok(());
+                };
+                if let Some(dir) = self.dirs.get_mut(i)
+                    && self.config.portals.get(i).is_some()
+                    && path.parent() == Some(dir.as_path())
+                {
+                    *dir = path;
                     self.refresh_portal(i)?;
                 }
             }
@@ -1247,20 +1317,28 @@ impl App {
                     shell::open_item(dir);
                 }
             }
-            GoRoot(id) => {
-                let i = id - n;
-                self.dirs[i] = PathBuf::from(&self.config.portals[i].dir);
+            GoRoot(id) | GoUp(id) => {
+                let Some(i) = id.checked_sub(n) else {
+                    return Ok(());
+                };
+                let Some((portal, dir)) = self.config.portals.get(i).zip(self.dirs.get_mut(i))
+                else {
+                    return Ok(());
+                };
+                if matches!(event, GoRoot(_)) {
+                    *dir = PathBuf::from(&portal.dir);
+                } else if *dir == Path::new(&portal.dir) || !dir.pop() {
+                    return Ok(());
+                }
                 self.refresh_portal(i)?;
             }
-            GoUp(id) => {
-                let i = id - n;
-                if self.dirs[i] != Path::new(&self.config.portals[i].dir) {
-                    self.dirs[i].pop();
-                    self.refresh_portal(i)?;
+            Refresh(id) => {
+                if let Some(i) = id.checked_sub(n) {
+                    self.refresh_portal(i)?
+                } else {
+                    self.refresh()?
                 }
             }
-            Refresh(id) if id >= n => self.refresh_portal(id - n)?,
-            Refresh(_) => self.refresh()?,
             ThemeChanged(_) => {
                 let s = &self.config.settings;
                 theme::enable_native_dark_menus(

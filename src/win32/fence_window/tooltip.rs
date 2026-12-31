@@ -80,21 +80,24 @@ impl TileTooltip {
     }
     pub(super) fn mouse_move(&self, state: &RefCell<State>, w: WPARAM, l: LPARAM) {
         let s = state.borrow();
-        let Some(i) = s.hovered_tile.filter(|_| {
-            !s.menu_active
-                && !s.highlighted
-                && !s.drop_active
-                && !s.resizing
-                && s.press.is_none()
-                && s.drag.is_none()
-                && s.marquee.is_none()
-        }) else {
+        let Some((i, item)) = s
+            .hovered_tile
+            .filter(|_| {
+                !s.menu_active
+                    && !s.highlighted
+                    && !s.drop_active
+                    && !s.resizing
+                    && s.press.is_none()
+                    && s.drag.is_none()
+                    && s.marquee.is_none()
+            })
+            .and_then(|i| s.spec.items.get(i).map(|item| (i, item)))
+        else {
             drop(s);
             self.hide();
             return;
         };
         let text = (self.tile.get() != Some(i)).then(|| {
-            let item = &s.spec.items[i];
             i18n::format_tile_tooltip(&item.label, &item.path.to_string_lossy(), item.is_offline)
         });
         drop(s);

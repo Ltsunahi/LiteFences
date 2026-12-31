@@ -85,12 +85,15 @@ fn pixels(dip: f32, dpi: u32) -> i32 {
 pub fn header_back_button_rect(header: RectI, dpi: u32) -> RectI {
     let inset = pixels(6., dpi);
     let size = pixels(28., dpi).min(header.height);
-    if size <= 0 || header.width < inset + size + 2 * header.height {
+    if size <= 0
+        || i64::from(header.width)
+            < i64::from(inset) + i64::from(size) + 2 * i64::from(header.height)
+    {
         return RectI::default();
     }
     RectI {
-        x: header.x + inset,
-        y: header.y + (header.height - size) / 2,
+        x: header.x.saturating_add(inset),
+        y: header.y.saturating_add((header.height - size) / 2),
         width: size,
         height: size,
     }
@@ -126,8 +129,10 @@ pub fn auto_place_fences(count: usize, area: RectI, dpi: u32) -> Vec<FenceBounds
     let (height, gy) = axis(area.height, rows, 300.);
     (0..count)
         .map(|i| FenceBounds {
-            x: area.x + gx + (i % cols) as i32 * (width + gx),
-            y: area.y + gy + (i / cols) as i32 * (height + gy),
+            x: area.x.saturating_add(gx + (i % cols) as i32 * (width + gx)),
+            y: area
+                .y
+                .saturating_add(gy + (i / cols) as i32 * (height + gy)),
             width,
             height,
         })
@@ -207,16 +212,16 @@ pub fn auto_place_fences_sized(
         let (mut x, mut y) = (gap, gap);
         for &count in item_counts {
             let height = content_height(width, count, dpi, density, limit);
-            if y + height > area.height - gap {
-                x += width + gap;
+            if height > area.height - gap - y {
+                x = x.saturating_add(width + gap);
                 y = gap;
             }
-            if x + width > area.width - gap {
+            if width > area.width - gap - x {
                 break;
             }
             cards.push(FenceBounds {
-                x: area.x + x,
-                y: area.y + y,
+                x: area.x.saturating_add(x),
+                y: area.y.saturating_add(y),
                 width,
                 height,
             });
@@ -324,14 +329,14 @@ pub fn snap_bounds(
     let snap = |pos: i32, size: i32, start: i32, end: i32, axis: fn(&FenceBounds) -> (i32, i32)| {
         let targets = others.iter().flat_map(|other| {
             let (a, len) = axis(other);
-            [a, a + len, a - size, a + len - size]
+            let edge = a.saturating_add(len);
+            [a, edge, a.saturating_sub(size), edge.saturating_sub(size)]
         });
-        [start, end - size]
+        let limit = end.saturating_sub(size);
+        [start, limit]
             .into_iter()
             .chain(targets)
-            .filter(|&v| {
-                v >= start && v <= end - size && pos.abs_diff(v) <= threshold.max(0) as u32
-            })
+            .filter(|&v| v >= start && v <= limit && pos.abs_diff(v) <= threshold.max(0) as u32)
             .min_by_key(|&v| pos.abs_diff(v))
             .unwrap_or(pos)
     };
@@ -555,6 +560,9 @@ pub fn tiles_in_scrolled_marquee(
     (x, y): (i32, i32),
 ) -> Vec<usize> {
     let v = layout.viewport;
+    if v.width <= 0 || v.height <= 0 {
+        return vec![];
+    }
     let bx = x.clamp(v.x, v.right());
     let by = y.clamp(v.y, v.bottom());
     tiles_in_rect(
@@ -562,8 +570,8 @@ pub fn tiles_in_scrolled_marquee(
         RectI {
             x: ax.min(bx),
             y: ay.min(by),
-            width: (ax - bx).abs(),
-            height: (ay - by).abs(),
+            width: ax.max(bx).saturating_sub(ax.min(bx)),
+            height: ay.max(by).saturating_sub(ay.min(by)),
         },
     )
 }
@@ -691,8 +699,10 @@ mod tests {
             let grid = compute_fence_layout(b.width, b.height, dpi, density, 7, 0, false);
             assert_eq!(grid.max_scroll, 0);
             assert_eq!(
-                grid.tiles.last().unwrap().bottom() + pixels(6., dpi),
-                b.height
+                grid.tiles
+                    .last()
+                    .map(|tile| tile.bottom() + pixels(6., dpi)),
+                Some(b.height)
             );
         }
     }

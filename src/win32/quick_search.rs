@@ -300,7 +300,8 @@ impl QuickSearch {
         let previous = self
             .matches
             .get(self.selected)
-            .map(|&i| self.entries[i].path.clone());
+            .and_then(|&i| self.entries.get(i))
+            .map(|row| row.path.clone());
         self.entries.clear();
         if let Some(surface) = self.surface.get_mut() {
             surface.clear_icons();
@@ -344,20 +345,22 @@ impl QuickSearch {
             &query,
             self.entries.iter().map(|entry| (&entry.key, entry.usage)),
         );
+        self.matches.retain(|&i| i < self.entries.len());
         let visible: Vec<_> = self
             .matches
             .iter()
-            .map(|&i| {
-                let row = &self.entries[i];
-                (row.original_name.as_str(), row.path.to_string_lossy())
-            })
+            .filter_map(|&i| self.entries.get(i))
+            .map(|row| (row.original_name.as_str(), row.path.to_string_lossy()))
             .collect();
         let pairs: Vec<_> = visible
             .iter()
             .map(|(name, path)| (*name, path.as_ref()))
             .collect();
-        for (&i, label) in self.matches.iter().zip(disambiguate_labels(&pairs)) {
-            self.entries[i].name = label;
+        let labels = disambiguate_labels(&pairs);
+        for (&i, label) in self.matches.iter().zip(labels) {
+            if let Some(row) = self.entries.get_mut(i) {
+                row.name = label;
+            }
         }
         self.wheel_delta = 0;
         self.no_matches = !query.trim().is_empty() && self.matches.is_empty();
@@ -365,7 +368,7 @@ impl QuickSearch {
             .and_then(|path| {
                 self.matches
                     .iter()
-                    .position(|&i| self.entries[i].path == path)
+                    .position(|&i| self.entries.get(i).is_some_and(|row| row.path == path))
             })
             .unwrap_or(0);
         let width = (600. * self.scale).round() as i32;
@@ -402,7 +405,11 @@ impl QuickSearch {
             return Ok(());
         };
         surface.resize(self.size.0, self.size.1)?;
-        let rows: Vec<_> = self.matches.iter().map(|&i| &self.entries[i]).collect();
+        let rows: Vec<_> = self
+            .matches
+            .iter()
+            .filter_map(|&i| self.entries.get(i))
+            .collect();
         surface.render_search(
             &rows,
             self.no_matches,
@@ -543,9 +550,13 @@ impl QuickSearch {
         }
     }
     fn accept(&self, action: fn(PathBuf) -> FenceEvent) {
-        if let Some(&i) = self.matches.get(self.selected) {
+        if let Some(row) = self
+            .matches
+            .get(self.selected)
+            .and_then(|&i| self.entries.get(i))
+        {
             self.hide();
-            (self.emit)(action(self.entries[i].path.clone()));
+            (self.emit)(action(row.path.clone()));
         }
     }
 }

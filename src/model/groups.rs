@@ -199,10 +199,10 @@ pub fn apply_all_group_rules(
             moved.insert(k);
         }
     }
-    if !moved.is_empty() {
-        config.groups[fallback_idx]
-            .paths
-            .retain(|p| !moved.contains(&key(p)));
+    if !moved.is_empty()
+        && let Some(group) = config.groups.get_mut(fallback_idx)
+    {
+        group.paths.retain(|p| !moved.contains(&key(p)));
     }
     moved.len()
 }
@@ -257,6 +257,9 @@ fn apply_all_group_rules_preserves_manual_and_hidden_items() {
 }
 
 pub fn attach(c: &mut Config, id: usize, path: String) {
+    if id >= c.groups.len() {
+        return;
+    }
     let k = key(&path);
     c.hidden.retain(|p| key(p) != k);
     if !c.custom.iter().any(|p| key(p) == k) {
@@ -265,7 +268,9 @@ pub fn attach(c: &mut Config, id: usize, path: String) {
     for group in &mut c.groups {
         group.paths.retain(|p| key(p) != k);
     }
-    c.groups[id].paths.push(path);
+    if let Some(group) = c.groups.get_mut(id) {
+        group.paths.push(path);
+    }
 }
 
 /// 按窗口报告的失效路径清理，包括由规则归组、没有手动分配记录的项目。
@@ -298,7 +303,9 @@ pub fn prune_paths_from_group(
     };
     config.custom.retain(|p| keep(p));
     config.items.retain(|item| keep(&item.path));
-    config.groups[group_idx].paths.retain(|p| keep(p));
+    if let Some(group) = config.groups.get_mut(group_idx) {
+        group.paths.retain(|p| keep(p));
+    }
     removed.len()
 }
 
@@ -395,7 +402,10 @@ pub fn move_to_group(c: &mut Config, target: usize, paths: &[String]) -> bool {
             .retain(|p| !pending.contains(&key(p)) || (i == target && seen.insert(key(p))));
         changed |= before != g.paths.len();
     }
-    let dest = &mut c.groups[target].paths;
+    let Some(group) = c.groups.get_mut(target) else {
+        return false;
+    };
+    let dest = &mut group.paths;
     for p in dest.iter() {
         pending.remove(&key(p));
     }
@@ -425,10 +435,15 @@ fn edit_order(c: &mut Config, id: usize, edit: impl FnOnce(&mut Vec<ItemEntry>))
         .filter(|(_, e)| destination(c, fallback, label(e), &e.path) == id)
         .map(|(i, _)| i)
         .collect();
-    let mut rows = slots.iter().map(|&i| c.items[i].clone()).collect();
+    let mut rows = slots
+        .iter()
+        .filter_map(|&i| c.items.get(i).cloned())
+        .collect();
     edit(&mut rows);
     for (i, row) in slots.into_iter().zip(rows) {
-        c.items[i] = row;
+        if let Some(item) = c.items.get_mut(i) {
+            *item = row;
+        }
     }
 }
 
@@ -483,7 +498,7 @@ pub fn sort_group_items(c: &mut Config, id: usize, mode: SortMode) -> bool {
             .map(|(i, e)| (e.path.to_owned(), i))
             .collect();
         changed = rows.iter().zip(items).any(|(a, b)| a.path != b.path);
-        rows.sort_by_key(|e| rank[&e.path]);
+        rows.sort_by_key(|e| rank.get(&e.path).copied().unwrap_or(usize::MAX));
     });
     changed
 }

@@ -24,18 +24,22 @@ impl Runtime {
         let id = s.spec.id;
         let portal = s.spec.is_portal;
         let target = s.layout.hit_test(x, y);
-        let paths = match target {
-            HitTarget::Tile(i) if s.selected_tiles.contains(&i) => s
-                .selected_tiles
-                .iter()
-                .map(|&j| s.spec.items[j].path.clone())
-                .collect(),
-            HitTarget::Tile(i) => vec![s.spec.items[i].path.clone()],
-            _ => vec![],
-        };
-        let item = match target {
-            HitTarget::Tile(i) => Some(s.spec.items[i].clone()),
-            _ => None,
+        let (item, paths) = match target {
+            HitTarget::Tile(i) => {
+                let Some(item) = s.spec.items.get(i) else {
+                    return;
+                };
+                let paths = if s.selected_tiles.contains(&i) {
+                    s.selected_tiles
+                        .iter()
+                        .filter_map(|&j| s.spec.items.get(j).map(|entry| entry.path.clone()))
+                        .collect()
+                } else {
+                    vec![item.path.clone()]
+                };
+                (Some(item.clone()), paths)
+            }
+            _ => (None, vec![]),
         };
         let pinned = s.spec.always_on_top;
         let unlocked = !s.spec.settings.locked;
@@ -60,9 +64,15 @@ impl Runtime {
             vec![]
         };
         const MATERIAL_BASE: usize = 28;
-        let material_at = |i: usize| i.checked_sub(1).map(|j| tray::MATERIALS[j]);
+        let material_at = |i: usize| {
+            i.checked_sub(1)
+                .and_then(|j| tray::MATERIALS.get(j).copied())
+        };
         const OPACITY_BASE: usize = 23;
-        let opacity_at = |i: usize| i.checked_sub(1).map(|j| tray::OPACITIES[j]);
+        let opacity_at = |i: usize| {
+            i.checked_sub(1)
+                .and_then(|j| tray::OPACITIES.get(j).copied())
+        };
         const NEW_GROUP: usize = 30;
         const GROUP_BASE: usize = 31;
         let labels: &[&str] = if item.is_some() {
@@ -350,7 +360,10 @@ impl Runtime {
                         Some("coral"),
                         Some("purple"),
                         Some("cyan"),
-                    ][(cmd - 10) as usize],
+                    ]
+                    .get((cmd - 10) as usize)
+                    .copied()
+                    .flatten(),
                 )),
                 20..=22 => (self.emit)(FenceEvent::Sort(id, (cmd - 20) as usize)),
                 _ => {}

@@ -127,20 +127,25 @@ impl SearchKey {
         for readings in &self.syllables {
             next.clear();
             for word in readings.split(',').filter(|s| !s.is_empty()) {
-                let word = if initials { &word[..1] } else { word };
+                let word = if initials {
+                    word.get(..1).unwrap_or(word)
+                } else {
+                    word
+                };
                 if word.contains(q) {
                     return true;
                 }
                 for &n in &active {
-                    if word.starts_with(&q[n..]) {
+                    let Some(rest) = q.get(n..) else { continue };
+                    if word.starts_with(rest) {
                         return true;
                     }
-                    if q[n..].starts_with(word) {
+                    if rest.starts_with(word) {
                         next.push(n + word.len());
                     }
                 }
                 for n in 1..=word.len().min(q.len()) {
-                    if word.ends_with(&q[..n]) {
+                    if q.get(..n).is_some_and(|prefix| word.ends_with(prefix)) {
                         next.push(n)
                     }
                 }
@@ -177,7 +182,9 @@ pub fn find_typeahead_match(labels: &[&str], query: &str, current: Option<usize>
             None
         }
     };
-    let active = current.and_then(|i| rank(labels[i]));
+    let active = current
+        .and_then(|i| labels.get(i))
+        .and_then(|label| rank(label));
     labels
         .iter()
         .enumerate()
@@ -199,7 +206,11 @@ pub fn disambiguate_labels(items: &[(&str, &str)]) -> Vec<String> {
     items
         .iter()
         .map(|&(name, path)| {
-            if counts[&name.to_lowercase()] > 1
+            if counts
+                .get(&name.to_lowercase())
+                .copied()
+                .unwrap_or_default()
+                > 1
                 && let Some((parent, _)) = path.rsplit_once(['/', '\\'])
                 && let Some(folder) = parent.rsplit(['/', '\\']).find(|s| !s.is_empty())
             {

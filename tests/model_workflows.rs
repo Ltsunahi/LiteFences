@@ -405,3 +405,110 @@ fn regroup_search_and_reset_maintenance_state() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn unusual_windows_paths_and_blank_names_round_trip() -> io::Result<()> {
+    use litefences::model::rules;
+    let paths = [
+        r"\\server\share\doc.pdf",
+        r"\\server\share",
+        r"C:\",
+        "D:",
+        "",
+    ];
+    let mut c = config::Config::default();
+    let mut docs = groups::new_group("PDF".into());
+    docs.rules = vec![".pdf".into(), "  ".into()];
+    c.groups.push(docs);
+    let fallback = groups::ensure_fallback(&mut c);
+    for path in paths {
+        c.items.push(ItemEntry {
+            path: path.into(),
+            name: "  ".into(),
+            icon: None,
+        });
+    }
+    let mut c = config::parse_import_bytes(&serde_json::to_vec(&c)?)?;
+    let mut labels = vec![];
+    for path in paths {
+        let pdf = path.ends_with(".pdf");
+        assert_eq!(rules::matches_rules("  ", path, &c.groups[0].rules), pdf);
+        assert_eq!(
+            groups::destination(&c, fallback, "  ", path),
+            if pdf { 0 } else { fallback }
+        );
+        assert!(!groups::set_item_name(&mut c, path, " \t ".into()));
+        labels.push(("  ", path));
+    }
+    assert_eq!(rules::disambiguate_labels(&labels).len(), paths.len());
+    assert_eq!(
+        rules::find_typeahead_match(&["文档"], "文", Some(usize::MAX)),
+        Some(0)
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_group_actions_leave_assignments_intact() {
+    let mut c = config::Config::default();
+    let id = groups::ensure_fallback(&mut c);
+    groups::attach(&mut c, id, "doc.pdf".into());
+    c.hidden.push("hidden".into());
+    let before = c.clone();
+    groups::attach(&mut c, usize::MAX, "hidden".into());
+    groups::attach(&mut c, usize::MAX, "doc.pdf".into());
+    assert!(!groups::move_to_group(
+        &mut c,
+        usize::MAX,
+        &["doc.pdf".into()]
+    ));
+    assert_eq!(
+        groups::prune_paths_from_group(&mut c, usize::MAX, &["doc.pdf".into()]),
+        0
+    );
+    assert_eq!(c, before);
+}
+
+#[test]
+fn empty_layout_handles_degenerate_work_areas() {
+    for (width, height) in [(0, 0), (-1, 80), (100, -1), (i32::MIN, i32::MIN)] {
+        let area = RectI {
+            width,
+            height,
+            ..Default::default()
+        };
+        let mut c = config::Config::default();
+        groups::reset_layout(&mut c, area, 96, &[]);
+        assert!(c.groups.is_empty());
+        let grid = layout::compute_fence_layout(width, height, 96, Density::Normal, 0, -1, false);
+        assert!(grid.tiles.is_empty());
+        assert_eq!(grid.max_scroll, 0);
+        assert!(layout::auto_place_fences_sized(&[0], area, 96, Density::Normal).is_empty());
+        let b = config::FenceBounds {
+            width,
+            height,
+            ..Default::default()
+        };
+        let fit = layout::fit_bounds_to_items(b, 0, area, 96, Density::Normal);
+        assert_eq!(fit, layout::clamp_bounds(b, area, 144, 180));
+        let malformed = FenceLayout {
+            viewport: area,
+            ..Default::default()
+        };
+        assert!(layout::tiles_in_scrolled_marquee(&malformed, (0, 0), (1, 1)).is_empty());
+    }
+}
+
+#[test]
+fn extreme_coordinates_do_not_wrap() {
+    let area = RectI {
+        x: i32::MAX - 1,
+        y: i32::MAX - 1,
+        width: 800,
+        height: 600,
+    };
+    let cards = layout::auto_place_fences_sized(&[0], area, 96, Density::Normal);
+    assert_eq!((cards[0].x, cards[0].y), (i32::MAX, i32::MAX));
+    let grid = layout::compute_fence_layout(320, 240, 96, Density::Normal, 1, 0, false);
+    assert!(layout::tiles_in_scrolled_marquee(&grid, (i32::MIN, i32::MIN), (0, 0)).is_empty());
+}

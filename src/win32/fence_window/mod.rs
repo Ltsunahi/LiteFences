@@ -241,7 +241,9 @@ impl State {
         }
     }
     fn reveal_tile(&mut self, i: usize) {
-        let tile = self.layout.tiles[i];
+        let Some(tile) = self.layout.tiles.get(i) else {
+            return;
+        };
         let v = self.layout.viewport;
         let offset = if tile.y < v.y || tile.height > v.height {
             tile.y - v.y
@@ -1202,11 +1204,13 @@ impl Runtime {
                     screen_y: point.y,
                 })
             } else {
-                insertion.map(|i| FenceEvent::ReorderItems {
-                    id,
-                    paths,
-                    target_path: s.spec.items[i].path.to_string_lossy().into_owned(),
-                })
+                insertion
+                    .and_then(|i| s.spec.items.get(i))
+                    .map(|item| FenceEvent::ReorderItems {
+                        id,
+                        paths,
+                        target_path: item.path.to_string_lossy().into_owned(),
+                    })
             }
         } else {
             None
@@ -1355,7 +1359,7 @@ impl Runtime {
         let paths = || {
             s.selected_tiles
                 .iter()
-                .map(|&i| s.spec.items[i].path.clone())
+                .filter_map(|&i| s.spec.items.get(i).map(|item| item.path.clone()))
         };
         let event = match key {
             VK_F5 => FenceEvent::Refresh(id),
@@ -1363,7 +1367,7 @@ impl Runtime {
                 let rect = if let Some(i) = current.filter(|&i| i < s.layout.tiles.len()) {
                     s.reveal_tile(i);
                     self.invalidate();
-                    s.layout.tiles[i]
+                    s.layout.tiles.get(i).copied().unwrap_or(s.layout.header)
                 } else {
                     s.layout.header
                 };
@@ -1379,7 +1383,12 @@ impl Runtime {
             }
             VK_F2 => match s.selected_tiles.as_slice() {
                 [] => FenceEvent::Rename(id),
-                &[i] if !portal => FenceEvent::RenameItem(id, s.spec.items[i].path.clone()),
+                &[i] if !portal => {
+                    let Some(item) = s.spec.items.get(i) else {
+                        return false;
+                    };
+                    FenceEvent::RenameItem(id, item.path.clone())
+                }
                 _ => return false,
             },
             VK_Z if ctrl && !shift => FenceEvent::Undo,
@@ -1399,8 +1408,9 @@ impl Runtime {
                 FenceEvent::OpenItems(paths().take(MAX_BATCH_OPEN).collect())
             }
             VK_RETURN => {
-                let Some(i) = current else { return false };
-                let item = s.spec.items[i].clone();
+                let Some(item) = current.and_then(|i| s.spec.items.get(i)).cloned() else {
+                    return false;
+                };
                 if !ctrl {
                     drop(s);
                     self.open(id, item, portal);
@@ -1576,7 +1586,9 @@ impl Runtime {
                 }
             }
             HitTarget::Tile(i) if double => {
-                let item = s.spec.items[i].clone();
+                let Some(item) = s.spec.items.get(i).cloned() else {
+                    return;
+                };
                 let portal = s.spec.is_portal;
                 drop(s);
                 self.open(id, item, portal);
@@ -1891,8 +1903,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_CHAR => rt.type_char(w.0 as u16),
         WM_MBUTTONUP => {
             let s = rt.state.borrow();
-            if let HitTarget::Tile(i) = s.layout.hit_test(x, y) {
-                let path = s.spec.items[i].path.clone();
+            if let HitTarget::Tile(i) = s.layout.hit_test(x, y)
+                && let Some(item) = s.spec.items.get(i)
+            {
+                let path = item.path.clone();
                 drop(s);
                 (rt.emit)(FenceEvent::RevealInExplorer(path));
             }
