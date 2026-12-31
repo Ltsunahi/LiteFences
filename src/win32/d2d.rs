@@ -3,6 +3,7 @@ use super::{
     theme::{ColorRgba, FluentPalette},
 };
 use crate::model::i18n::t;
+use crate::model::icon_cache::{ICON_BYTES, ICON_SIZE};
 use crate::model::layout::{FenceLayout, RectI, header_back_button_rect};
 use std::{
     collections::HashMap,
@@ -329,18 +330,18 @@ impl FenceSurface {
     ) -> Result<()> {
         if !self.icons.contains_key(path)
             && let Some(icon) = icon_loader(path)
-            && (icon.width, icon.height) == (48, 48)
-            && icon.bgra_premultiplied.len() == 48 * 48 * 4
+            && (icon.width, icon.height) == (ICON_SIZE, ICON_SIZE)
+            && icon.bgra_premultiplied.len() == ICON_BYTES
         {
             // SAFETY: 已检查 BGRA 长度与行距，创建时同步复制。
             let bmp = unsafe {
                 self.dc.CreateBitmap(
                     D2D_SIZE_U {
-                        width: 48,
-                        height: 48,
+                        width: ICON_SIZE,
+                        height: ICON_SIZE,
                     },
                     Some(icon.bgra_premultiplied.as_ptr().cast()),
-                    192,
+                    ICON_SIZE * 4,
                     &properties(),
                 )?
             };
@@ -549,7 +550,7 @@ impl FenceSurface {
                         ink(p.accent),
                     );
                 }
-                let icon = rect(23. * d, y + 7. * d, 55. * d, y + 39. * d);
+                let icon = icon_rect(23. * d, y + 7. * d, 32. * d);
                 let opacity = if row.is_offline && !p.high_contrast {
                     0.48
                 } else {
@@ -560,7 +561,7 @@ impl FenceSurface {
                         bmp,
                         Some(&icon),
                         opacity,
-                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                         None,
                         None,
                     );
@@ -904,12 +905,7 @@ impl FenceSurface {
                         }
                     }
                     let cx = (r.left + r.right) / 2.;
-                    let icon = rect(
-                        cx - 24. * scale,
-                        r.top + 4. * scale,
-                        cx + 24. * scale,
-                        r.top + 52. * scale,
-                    );
+                    let icon = icon_rect(cx - 24. * scale, r.top + 4. * scale, 48. * scale);
                     let opacity = if item.is_offline && !p.high_contrast {
                         0.48
                     } else {
@@ -920,7 +916,7 @@ impl FenceSurface {
                             bmp,
                             Some(&icon),
                             opacity,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                             None,
                             None,
                         );
@@ -1009,6 +1005,11 @@ impl FenceSurface {
         }
     }
 }
+fn icon_rect(left: f32, top: f32, size: f32) -> D2D_RECT_F {
+    let (x, y, size) = (left.round(), top.round(), size.round());
+    rect(x, y, x + size, y + size)
+}
+
 fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left,

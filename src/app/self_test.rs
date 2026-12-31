@@ -4,7 +4,7 @@ use crate::{
     model::{
         config::{Config, load_from_path, save_to_path},
         groups, i18n,
-        icon_cache::IconCache,
+        icon_cache::{ICON_BYTES, IconCache},
         layout,
         snapshots::SnapshotStore,
         topology::{TopologyStore, topology_key},
@@ -61,7 +61,7 @@ pub fn run_self_test(reset: bool) -> i32 {
 
         let path = dir.join("icons.bin");
         let mut cache = IconCache::default();
-        let pixels = vec![42; 48 * 48 * 4];
+        let pixels = vec![42; ICON_BYTES];
         cache.put("桌面".into(), 1, 2, pixels.clone());
         let icons = cache.save(&path).is_ok()
             && IconCache::load(&path).get("桌面", 1, 2) == Some(pixels.as_slice());

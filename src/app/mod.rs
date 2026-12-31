@@ -10,7 +10,7 @@ use crate::{
     model::{
         config::*,
         groups,
-        icon_cache::IconCache,
+        icon_cache::{ICON_SIZE, IconCache},
         layout::{RectI, move_bounds_to_monitor},
         snapshots::{SnapshotStore, apply_snapshot},
         topology::{TopologyStore, topology_key},
@@ -268,15 +268,15 @@ impl App {
                 && let Some(pixels) = cache.borrow().get(&key, time, size)
             {
                 return Some(shell::IconPixels {
-                    width: 48,
-                    height: 48,
+                    width: ICON_SIZE,
+                    height: ICON_SIZE,
                     bgra_premultiplied: pixels.to_vec(),
                 });
             }
             // Shell 可能重入窗口过程，调用时不持有缓存借用。
             let icon = shell::extract_icon_pixels(path)?;
             if let Some((time, size)) = fingerprint
-                && (icon.width, icon.height) == (48, 48)
+                && (icon.width, icon.height) == (ICON_SIZE, ICON_SIZE)
             {
                 cache
                     .borrow_mut()

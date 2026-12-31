@@ -1,4 +1,8 @@
 use super::{to_wide, with_com};
+use crate::model::{
+    icon_cache::{ICON_BYTES, ICON_SIZE},
+    icon_pixels::{is_corner_icon, resample_bgra_premultiplied},
+};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -12,6 +16,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::SIZE,
         Graphics::Gdi::*,
         Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM},
         System::Com::CoTaskMemFree,
@@ -158,7 +163,7 @@ fn read_bitmap(bitmap: HBITMAP) -> Option<(usize, usize, Vec<u8>)> {
 }
 
 fn decode_icon(info: &ICONINFO) -> Option<IconPixels> {
-    let (width, height, mut pixels) = if info.hbmColor.is_invalid() {
+    let (width, height, pixels) = if info.hbmColor.is_invalid() {
         // 单色图标的上半部分为 AND 掩码，下半部分为 XOR 图像。
         let (w, h, mut mask) = read_bitmap(info.hbmMask)?;
         if h % 2 != 0 {
@@ -178,21 +183,24 @@ fn decode_icon(info: &ICONINFO) -> Option<IconPixels> {
         }
         (w, h, image)
     };
-    premultiply(&mut pixels);
-    // SHIL_EXTRALARGE 在高 DPI 环境可能大于 48 像素。
-    if (width, height) != (48, 48) {
-        let mut scaled = Vec::with_capacity(48 * 48 * 4);
-        for y in 0..48 {
-            for x in 0..48 {
-                let i = ((y * height / 48) * width + x * width / 48) * 4;
-                scaled.extend_from_slice(&pixels[i..i + 4]);
-            }
-        }
-        pixels = scaled;
+    normalize_icon(width, height, pixels)
+}
+
+fn normalize_icon(width: usize, height: usize, mut pixels: Vec<u8>) -> Option<IconPixels> {
+    // 没有有效透明度的工厂位图交由带掩码的 HICON 路径处理。
+    if !pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
+        || is_corner_icon(&pixels, width, height)
+    {
+        return None;
     }
-    Some(IconPixels {
-        width: 48,
-        height: 48,
+    premultiply(&mut pixels);
+    let size = ICON_SIZE as usize;
+    if (width, height) != (size, size) {
+        pixels = resample_bgra_premultiplied(&pixels, width, height, size, size);
+    }
+    (pixels.len() == ICON_BYTES).then_some(IconPixels {
+        width: ICON_SIZE,
+        height: ICON_SIZE,
         bgra_premultiplied: pixels,
     })
 }
@@ -211,34 +219,68 @@ fn apply_mask(image: &mut [u8], mask: &[u8]) {
 fn premultiply(image: &mut [u8]) {
     for pixel in image.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u16;
-        for channel in &mut pixel[..3] {
+        for channel in pixel.iter_mut().take(3) {
             *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
         }
     }
 }
 
+fn factory_icon(path: &[u16]) -> Option<IconPixels> {
+    if path.last() != Some(&0) {
+        return None;
+    }
+    let size = SIZE {
+        cx: ICON_SIZE as i32,
+        cy: ICON_SIZE as i32,
+    };
+    // SAFETY: 调用方在 COM 作用域内传入零结尾路径，取得的位图由本函数释放。
+    let bitmap = unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+        factory
+            .GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+            .ok()?
+    };
+    let decoded = read_bitmap(bitmap);
+    // SAFETY: GetImage 返回独占位图，读取结束后无论成功与否都释放。
+    unsafe {
+        let _ = DeleteObject(bitmap.into());
+    }
+    let (width, height, pixels) = decoded?;
+    normalize_icon(width, height, pixels)
+}
+
 pub fn extract_icon_pixels(path: &Path) -> Option<IconPixels> {
     let path = to_wide(path);
     with_com(|| {
+        if let Some(icon) = factory_icon(&path) {
+            return Some(icon);
+        }
         let mut file = SHFILEINFOW::default();
-
-        // SAFETY: 路径与输出结构在调用中有效。GetIcon 返回独立句柄，取出位图后立即销毁。
-        unsafe {
-            if SHGetFileInfoW(
+        // SAFETY: 路径以零结尾，输出缓冲区与 SHFILEINFOW 大小一致。
+        if unsafe {
+            SHGetFileInfoW(
                 PCWSTR(path.as_ptr()),
                 Default::default(),
                 Some(&mut file),
                 size_of::<SHFILEINFOW>() as u32,
                 SHGFI_SYSICONINDEX,
-            ) == 0
-            {
-                return None;
-            }
-            let list: IImageList = SHGetImageList(SHIL_EXTRALARGE as i32).ok()?;
-            decode_owned_icon(list.GetIcon(file.iIcon, ILD_TRANSPARENT.0).ok()?)
+            )
+        } == 0
+        {
+            return None;
         }
+        [SHIL_JUMBO, SHIL_EXTRALARGE].into_iter().find_map(|kind| {
+            // SAFETY: 索引来自系统图像列表，独立图标句柄交由解码函数释放。
+            let icon = unsafe {
+                let list: IImageList = SHGetImageList(kind as i32).ok()?;
+                list.GetIcon(file.iIcon, ILD_TRANSPARENT.0).ok()?
+            };
+            decode_owned_icon(icon)
+        })
     })
 }
+
 pub fn extract_ico_file_pixels(ico_path: &Path) -> Option<IconPixels> {
     let path = to_wide(ico_path);
     // SAFETY: 路径以零结尾，未使用共享标志，句柄交给解码函数释放。
@@ -247,8 +289,8 @@ pub fn extract_ico_file_pixels(ico_path: &Path) -> Option<IconPixels> {
             None,
             PCWSTR(path.as_ptr()),
             IMAGE_ICON,
-            48,
-            48,
+            ICON_SIZE as i32,
+            ICON_SIZE as i32,
             LR_LOADFROMFILE,
         )
     }

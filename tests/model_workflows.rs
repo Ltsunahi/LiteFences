@@ -1,7 +1,7 @@
 use litefences::model::{
     config::{self, ItemEntry},
     groups,
-    icon_cache::IconCache,
+    icon_cache::{ICON_BYTES, IconCache},
     layout::{self, Density, FenceLayout, RectI},
     snapshots::{self, SnapshotStore},
     topology::{TopologyStore, topology_key},
@@ -160,7 +160,7 @@ fn check_icon_cache(config: &config::Config, file: &Path) -> io::Result<()> {
     let icon = groups::custom_icon_for(config, r"C:\x").unwrap();
     let key = groups::key(icon);
     let old = groups::key(r"C:\old.ico");
-    let pixels = vec![128; 48 * 48 * 4];
+    let pixels = vec![128; ICON_BYTES];
     let mut cache = IconCache::default();
     cache.put(key.clone(), 10, 512, pixels.clone());
     cache.put(old.clone(), 9, 256, pixels.clone());
@@ -380,7 +380,7 @@ fn regroup_search_and_reset_maintenance_state() -> io::Result<()> {
 
     let mut cache = IconCache::default();
     for (_, path) in results {
-        cache.put(groups::key(path), 1, 2, vec![128; 48 * 48 * 4]);
+        cache.put(groups::key(path), 1, 2, vec![128; ICON_BYTES]);
     }
     let global = config.clone();
     config.groups[1].opacity = Some(0.55);

@@ -6,14 +6,15 @@ use std::{
     path::Path,
 };
 
-const MAGIC: &[u8; 8] = b"LFIC\x01\x00\x00\x00";
-const BYTES: usize = 48 * 48 * 4;
+const MAGIC: &[u8; 8] = b"LFIC\x02\x00\x00\x00";
+pub const ICON_SIZE: u32 = 96;
+pub const ICON_BYTES: usize = (ICON_SIZE as usize) * (ICON_SIZE as usize) * 4;
 const MAX_KEY: usize = 128 * 1024;
 
 struct Entry {
     modified: u64,
     size: u64,
-    pixels: Box<[u8; BYTES]>,
+    pixels: Box<[u8; ICON_BYTES]>,
 }
 
 #[derive(Default)]
@@ -50,7 +51,7 @@ impl IconCache {
             let mut size = [0; 8];
             file.read_exact(&mut modified)?;
             file.read_exact(&mut size)?;
-            let mut pixels = Box::new([0; BYTES]);
+            let mut pixels = Box::new([0; ICON_BYTES]);
             file.read_exact(&mut *pixels)?;
             let entry = Entry {
                 modified: u64::from_le_bytes(modified),
@@ -69,7 +70,8 @@ impl IconCache {
 
     pub fn get(&self, path_key: &str, modified_unix: u64, file_size: u64) -> Option<&[u8]> {
         let entry = self.entries.get(path_key)?;
-        (entry.modified == modified_unix && entry.size == file_size).then_some(&entry.pixels[..])
+        (entry.modified == modified_unix && entry.size == file_size)
+            .then_some(entry.pixels.as_slice())
     }
 
     pub fn put(&mut self, path_key: String, modified_unix: u64, file_size: u64, bgra: Vec<u8>) {
@@ -140,8 +142,8 @@ mod tests {
     }
     fn sample() -> IconCache {
         let mut c = IconCache::default();
-        c.put("桌面".into(), 42, 9, vec![17; BYTES]);
-        c.put("b".into(), 1, 2, vec![3; BYTES]);
+        c.put("桌面".into(), 42, 9, vec![17; ICON_BYTES]);
+        c.put("b".into(), 1, 2, vec![3; ICON_BYTES]);
         c
     }
     #[test]
@@ -177,7 +179,7 @@ mod tests {
         assert_eq!(cache.get("桌面", 42, 9).unwrap()[0], 17);
         assert!(cache.clear());
         assert_eq!(cache.get("桌面", 42, 9), None);
-        let updated = vec![23; BYTES];
+        let updated = vec![23; ICON_BYTES];
         cache.put("桌面".into(), 42, 9, updated.clone());
         assert_eq!(cache.get("桌面", 42, 9), Some(updated.as_slice()));
         assert_eq!(cache.get("b", 1, 2), None);
@@ -191,8 +193,8 @@ mod tests {
         c.save(&p).unwrap();
         assert!(!c.is_dirty());
         let mut c = IconCache::load(&p);
-        assert_eq!(c.get("桌面", 42, 9), Some(&[17; BYTES][..]));
-        assert_eq!(c.get("b", 1, 2), Some(&[3; BYTES][..]));
+        assert_eq!(c.get("桌面", 42, 9), Some(&[17; ICON_BYTES][..]));
+        assert_eq!(c.get("b", 1, 2), Some(&[3; ICON_BYTES][..]));
         c.prune(&HashSet::from(["桌面".into(), "b".into()]));
         assert!(!c.is_dirty());
         c.prune(&HashSet::from(["桌面".into()]));
@@ -223,11 +225,27 @@ mod tests {
     #[test]
     fn invalid_length() {
         let mut c = IconCache::default();
-        for len in [0, BYTES - 1, BYTES + 1] {
+        for len in [0, ICON_BYTES - 1, ICON_BYTES + 1] {
             c.put("x".into(), 0, 0, vec![0; len]);
         }
         assert!(!c.is_dirty() && c.entries.is_empty());
     }
+    #[test]
+    fn old_cache_is_ignored_and_rebuilt() -> io::Result<()> {
+        let file = path("v1");
+        fs::write(&file, b"LFIC\x01\x00\x00\x00\x00\x00\x00\x00")?;
+        assert!(IconCache::read(&file).is_err());
+        let mut cache = IconCache::load(&file);
+        cache.put("new".into(), 1, 2, vec![42; ICON_BYTES]);
+        cache.save(&file)?;
+        assert!(fs::read(&file)?.starts_with(b"LFIC\x02\x00\x00\x00"));
+        assert_eq!(
+            IconCache::read(&file)?.get("new", 1, 2).map(<[u8]>::len),
+            Some(36_864)
+        );
+        fs::remove_file(file)
+    }
+
     #[test]
     fn corrupt_or_missing() {
         let p = path("corrupt");
