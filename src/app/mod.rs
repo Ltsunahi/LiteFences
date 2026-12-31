@@ -1532,7 +1532,7 @@ impl App {
     fn pin_visible(&self) {
         if !self.hidden {
             for w in self.windows.borrow().iter() {
-                w.restore_z_order();
+                w.show(true);
             }
         }
     }

@@ -575,8 +575,11 @@ impl FenceWindow {
     }
     pub fn show(&self, visible: bool) {
         if self.inner.alive.get() {
-            // SAFETY: 只显示或隐藏本窗口，不激活。
+            // SAFETY: 本线程窗口仍存活，调用前未持有状态借用。
             unsafe {
+                if visible && IsIconic(self.hwnd()).as_bool() {
+                    let _ = ShowWindow(self.hwnd(), SW_RESTORE);
+                }
                 let _ = ShowWindow(
                     self.hwnd(),
                     if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
@@ -593,9 +596,11 @@ impl FenceWindow {
     }
     pub fn obscured_by_desktop(&self) -> bool {
         // SAFETY: 只查询本分区窗口的可见状态。
-        !self.inner.state.borrow().spec.always_on_top
-            && unsafe { IsWindowVisible(self.hwnd()).as_bool() }
-            && desktop_host::is_window_behind_desktop(self.hwnd())
+        let unavailable =
+            unsafe { IsIconic(self.hwnd()).as_bool() || !IsWindowVisible(self.hwnd()).as_bool() };
+        unavailable
+            || (!self.inner.state.borrow().spec.always_on_top
+                && desktop_host::is_window_behind_desktop(self.hwnd()))
     }
     pub fn set_always_on_top(&self, pinned: bool) {
         if self.inner.state.borrow().spec.always_on_top == pinned {
@@ -717,10 +722,7 @@ impl FenceWindow {
         s.spec.settings.fence_opacity = opacity;
         if s.spec.opacity_override.is_none() {
             s.apply_theme();
-            let palette = s.palette;
             drop(s);
-            // 拖动时只更新玻璃着色，避免反复重设整个窗口材质。
-            dwm::apply_glass_opacity(self.hwnd(), &palette);
             self.inner.invalidate();
         }
     }

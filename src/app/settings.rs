@@ -22,6 +22,8 @@ impl App {
             has_overrides: groups::has_appearance_overrides(&self.config),
             snapshot_count: SnapshotStore::load_from_path(&config_dir().join("snapshots.json"))
                 .map_or(0, |s| s.snapshots.len()),
+            hide_hotkey_active: self.active_hotkeys.hide,
+            search_hotkey_active: self.active_hotkeys.search,
             hide_key: format_hotkey(s.hotkey_modifiers, s.hotkey_key),
             search_key: format_hotkey(s.search_hotkey_modifiers, s.search_hotkey_key),
         }

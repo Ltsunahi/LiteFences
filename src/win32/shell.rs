@@ -1,7 +1,7 @@
 use super::{to_wide, with_com};
 use crate::model::{
     icon_cache::{ICON_BYTES, ICON_SIZE},
-    icon_pixels::{is_corner_icon, resample_bgra_premultiplied},
+    icon_pixels::{is_corner_icon, needs_premultiply, resample_bgra_premultiplied},
 };
 use std::{
     collections::HashSet,
@@ -163,7 +163,7 @@ fn read_bitmap(bitmap: HBITMAP) -> Option<(usize, usize, Vec<u8>)> {
 }
 
 fn decode_icon(info: &ICONINFO) -> Option<IconPixels> {
-    let (width, height, pixels) = if info.hbmColor.is_invalid() {
+    let (width, height, mut pixels) = if info.hbmColor.is_invalid() {
         // 单色图标的上半部分为 AND 掩码，下半部分为 XOR 图像。
         let (w, h, mut mask) = read_bitmap(info.hbmMask)?;
         if h % 2 != 0 {
@@ -183,6 +183,7 @@ fn decode_icon(info: &ICONINFO) -> Option<IconPixels> {
         }
         (w, h, image)
     };
+    premultiply(&mut pixels);
     normalize_icon(width, height, pixels)
 }
 
@@ -193,7 +194,6 @@ fn normalize_icon(width: usize, height: usize, mut pixels: Vec<u8>) -> Option<Ic
     {
         return None;
     }
-    premultiply(&mut pixels);
     let size = ICON_SIZE as usize;
     if (width, height) != (size, size) {
         pixels = resample_bgra_premultiplied(&pixels, width, height, size, size);
@@ -229,16 +229,14 @@ fn factory_icon(path: &[u16]) -> Option<IconPixels> {
     if path.last() != Some(&0) {
         return None;
     }
-    let size = SIZE {
-        cx: ICON_SIZE as i32,
-        cy: ICON_SIZE as i32,
-    };
+    let size = SIZE { cx: 256, cy: 256 };
     // SAFETY: 调用方在 COM 作用域内传入零结尾路径，取得的位图由本函数释放。
     let bitmap = unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
         factory
             .GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+            .or_else(|_| factory.GetImage(size, SIIGBF_ICONONLY))
             .ok()?
     };
     let decoded = read_bitmap(bitmap);
@@ -246,7 +244,10 @@ fn factory_icon(path: &[u16]) -> Option<IconPixels> {
     unsafe {
         let _ = DeleteObject(bitmap.into());
     }
-    let (width, height, pixels) = decoded?;
+    let (width, height, mut pixels) = decoded?;
+    if needs_premultiply(&pixels) {
+        premultiply(&mut pixels);
+    }
     normalize_icon(width, height, pixels)
 }
 

@@ -3,7 +3,10 @@ use std::{fs, path::Path};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::Gdi::*,
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            Gdi::*,
+        },
         System::Variant::VARIANT,
         UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
     },
@@ -102,11 +105,11 @@ fn desktop_root() -> Option<HWND> {
 
 pub fn desktop_anchor_insert_after() -> HWND {
     let Some(mut current) = desktop_root() else {
-        return HWND_BOTTOM;
+        return HWND_TOP;
     };
     // 跳过同进程窗口，避免分区互为锚点。限制步数以防遍历时层级变化。
     for _ in 0..512 {
-        // SAFETY: 仅查询相邻窗口及其进程号，句柄失效时停止遍历。
+        // SAFETY: 只查询相邻窗口，矩形、进程号和 DWM 属性均写入对应大小的局部变量。
         unsafe {
             let Ok(prev) = GetWindow(current, GW_HWNDPREV) else {
                 break;
@@ -115,10 +118,30 @@ pub fn desktop_anchor_insert_after() -> HWND {
             if GetWindowThreadProcessId(prev, Some(&mut pid)) == 0 {
                 break;
             }
-            if pid != std::process::id() {
+            current = prev;
+            let mut rect = RECT::default();
+            if pid == std::process::id()
+                || !IsWindowVisible(prev).as_bool()
+                || IsIconic(prev).as_bool()
+                || GetWindowLongW(prev, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+                || GetWindowRect(prev, &mut rect).is_err()
+                || rect.right <= rect.left
+                || rect.bottom <= rect.top
+            {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                prev,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloaked == 0
+            {
                 return prev;
             }
-            current = prev;
         }
     }
     HWND_TOP
@@ -155,7 +178,7 @@ fn set_z_order(hwnd: HWND, after: HWND) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
         );
     }
 }
@@ -168,7 +191,8 @@ pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
         // 显式取消置顶后再定位，纯几何变化无需重新查找桌面。
         if pos.hwndInsertAfter != HWND_NOTOPMOST && !pos.flags.contains(SWP_NOZORDER) {
             let anchor = desktop_anchor_insert_after();
-            if anchor != pos.hwnd {
+            // 显示桌面时目标和锚点都可能是 HWND_TOP，保留原请求。
+            if anchor != pos.hwnd && anchor != pos.hwndInsertAfter {
                 pos.hwndInsertAfter = anchor;
             }
         }

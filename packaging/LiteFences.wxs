@@ -6,7 +6,7 @@
   - 按用户安装（perUser）：装到 %LOCALAPPDATA%\Programs\LiteFences，全程不需要管理员权限；
   - 标准安装向导（欢迎 → 许可 → 进度 → 完成），已安装时再次双击进入「修复 / 卸载」维护界面；
   - 开始菜单 + 桌面快捷方式，图标取自 exe 自身；
-  - 升级用 MajorUpgrade：高版本覆盖低版本、不允许降级；
+  - 升级用 MajorUpgrade：按前三段比较版本，允许同版本覆盖；
   - 卸载不会碰 %LOCALAPPDATA%\LiteFencesDesktop 里的用户配置。
 
   构建（见 scripts\Build-Msi.ps1）：
@@ -27,10 +27,11 @@
 
     <SummaryInformation Description="LiteFences 桌面启动器" Manufacturer="Ltsunahi" />
 
-    <!-- 先装新版本再删旧版本；不允许降级。 -->
+    <!-- 在安装事务内先移除旧版，安装失败时可回滚。 -->
     <MajorUpgrade
       DowngradeErrorMessage="已安装更高版本的 LiteFences，请先在「设置 → 应用」里卸载它。"
-      Schedule="afterInstallValidate" />
+      AllowSameVersionUpgrades="yes"
+      Schedule="afterInstallInitialize" />
 
     <MediaTemplate EmbedCab="yes" />
 

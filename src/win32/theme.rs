@@ -45,7 +45,6 @@ impl ColorRgba {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FluentPalette {
-    pub opacity: f32,
     pub is_dark: bool,
     pub high_contrast: bool,
     pub liquid_glass: bool,
@@ -150,7 +149,6 @@ fn high_contrast_palette() -> FluentPalette {
     let text = color(COLOR_WINDOWTEXT);
     let accent = color(COLOR_HIGHLIGHT);
     FluentPalette {
-        opacity: 1.,
         high_contrast: true,
         liquid_glass: false,
         glass_sheen_top: window,
@@ -209,38 +207,40 @@ pub fn resolve_palette_for_backdrop(
         )
     };
     let opacity = if fence_opacity.is_finite() {
-        fence_opacity.clamp(0., 1.)
+        fence_opacity.clamp(0.05, 1.)
     } else {
         0.85
     };
     let liquid_glass = backdrop == BackdropStyle::LiquidGlass;
     let white = rgb(255, 255, 255);
     let glass = |dark, light| white.with_alpha(if is_dark { dark } else { light });
-    let (surface_alpha, header_tint) = if liquid_glass {
-        let alpha = if is_dark {
-            (opacity * 0.10).clamp(0.01, 0.18)
+    let (surface_tint, header_tint) = if liquid_glass {
+        let tint = if is_dark {
+            rgb(18, 20, 26).with_alpha((opacity * 0.28).clamp(0.02, 0.42))
         } else {
-            (opacity * 0.14).clamp(0.02, 0.24)
+            rgb(248, 250, 255).with_alpha((opacity * 0.30).clamp(0.03, 0.46))
         };
-        (alpha, glass(0.03 + opacity * 0.05, 0.08 + opacity * 0.12))
+        (tint, glass(0.04 + opacity * 0.06, 0.10 + opacity * 0.14))
     } else {
         let surface_alpha = (opacity * if is_dark { 0.42 } else { 0.52 }).clamp(0.08, 0.72);
         let header_alpha = (opacity * if is_dark { 0.54 } else { 0.64 }).clamp(0.12, 0.82);
-        (surface_alpha, header.with_alpha(header_alpha))
+        (
+            surface.with_alpha(surface_alpha),
+            header.with_alpha(header_alpha),
+        )
     };
     FluentPalette {
         is_dark,
-        opacity,
         high_contrast: false,
         liquid_glass,
-        glass_sheen_top: glass(0.09, 0.21),
-        glass_rim_bright: glass(0.48, 0.78),
-        glass_rim_mid: glass(0.10, 0.22),
-        glass_rim_bottom: glass(0.22, 0.42),
+        glass_sheen_top: glass(0.12, 0.26),
+        glass_rim_bright: glass(0.58, 0.85),
+        glass_rim_mid: glass(0.16, 0.30),
+        glass_rim_bottom: glass(0.28, 0.48),
         glass_pill_border: glass(0.32, 0.62),
         highlight_text: ink,
         accent,
-        surface_tint: surface.with_alpha(surface_alpha),
+        surface_tint,
         header_tint,
         border: edge.with_alpha(if is_dark { 0.14 } else { 0.10 }),
         text_primary: ink,

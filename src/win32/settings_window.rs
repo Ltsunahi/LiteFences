@@ -35,6 +35,8 @@ pub(crate) struct SettingsSnapshot {
     pub hidden_count: usize,
     pub has_overrides: bool,
     pub snapshot_count: usize,
+    pub hide_hotkey_active: bool,
+    pub search_hotkey_active: bool,
     pub hide_key: String,
     pub search_key: String,
 }
@@ -85,6 +87,19 @@ impl SettingsSnapshot {
         use Control::*;
         use Row as R;
         let s = &self.settings;
+        let hotkey = |key: &str, active: bool| {
+            if active {
+                key.to_owned()
+            } else {
+                format!(
+                    "{key}{}",
+                    t(
+                        "（注册失败，可能已被占用，请更改）",
+                        " (Unavailable or in use — click Change)"
+                    )
+                )
+            }
+        };
         let button = |label, id| Button(label, Command(id), true);
         match tab {
             Tab::Appearance => vec![
@@ -282,12 +297,12 @@ impl SettingsSnapshot {
             Tab::Hotkeys => vec![
                 R::new(
                     t("快速隐藏桌面", "Quick-hide desktop"),
-                    &self.hide_key,
+                    hotkey(&self.hide_key, self.hide_hotkey_active),
                     button(t("更改…", "Change..."), tray::HOTKEY),
                 ),
                 R::new(
                     t("快速搜索", "Quick search"),
-                    &self.search_key,
+                    hotkey(&self.search_key, self.search_hotkey_active),
                     button(t("更改…", "Change..."), tray::SEARCH_HOTKEY),
                 ),
             ],

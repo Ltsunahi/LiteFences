@@ -1,5 +1,14 @@
 //! 图标缩放始终在预乘 BGRA 空间内进行，避免透明边缘产生色晕。
 
+/// 预乘像素的任一颜色通道都不会超过透明度。
+pub(crate) fn needs_premultiply(pixels: &[u8]) -> bool {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|[b, g, r, a]| b > a || g > a || r > a)
+}
+
 /// 大画布只有左上角有内容时，改用较小的系统图像列表。
 pub(crate) fn is_corner_icon(src: &[u8], width: usize, height: usize) -> bool {
     if width < 128 || byte_len(width, height) != Some(src.len()) {
@@ -97,20 +106,39 @@ mod tests {
     const SIZE: usize = ICON_SIZE as usize;
 
     #[test]
+    fn detects_straight_alpha_without_darkening_premultiplied_edges() {
+        assert!(!needs_premultiply(&[
+            0, 0, 0, 0, 128, 64, 32, 128, 255, 255, 255, 255
+        ]));
+        for pixel in [[129, 0, 0, 128], [0, 129, 0, 128], [0, 0, 1, 0]] {
+            assert!(needs_premultiply(&pixel));
+        }
+    }
+
+    #[test]
+    fn downscale_factory_icon_averages_two_by_two() {
+        let mut src = vec![0; 256 * 256 * 4];
+        src.as_chunks_mut::<4>().0[257] = [64, 128, 192, 255];
+        let out = resample_bgra_premultiplied(&src, 256, 256, SIZE, SIZE);
+        assert_eq!(out.len(), ICON_BYTES);
+        assert_eq!(&out[..4], &[16, 32, 48, 64]);
+    }
+
+    #[test]
     fn downscale_weights_fractional_area() {
         let mut src = vec![0; 256 * 256 * 4];
         // 首个目标像素覆盖 8/3 × 8/3，第三行第三列的权重为 1/16。
         src.as_chunks_mut::<4>().0[2 * 256 + 2] = [64, 128, 192, 255];
-        let out = resample_bgra_premultiplied(&src, 256, 256, SIZE, SIZE);
-        assert_eq!(out.len(), ICON_BYTES);
+        let out = resample_bgra_premultiplied(&src, 256, 256, 96, 96);
+        assert_eq!(out.len(), 96 * 96 * 4);
         assert_eq!(&out[..4], &[4, 8, 12, 16]);
     }
 
     #[test]
     fn upscale_interpolates_pixel_centers() {
-        let mut src = vec![0; 48 * 48 * 4];
+        let mut src = vec![0; 64 * 64 * 4];
         src[..4].copy_from_slice(&[64, 128, 192, 240]);
-        let out = resample_bgra_premultiplied(&src, 48, 48, SIZE, SIZE);
+        let out = resample_bgra_premultiplied(&src, 64, 64, SIZE, SIZE);
         assert_eq!(out.len(), ICON_BYTES);
         assert_eq!(&out[..8], &[64, 128, 192, 240, 48, 96, 144, 180]);
         assert_eq!(out.as_chunks::<4>().0[SIZE + 1], [36, 72, 108, 135]);
