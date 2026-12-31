@@ -177,6 +177,7 @@ pub fn prompt_text(
 
 pub fn prompt_hotkey(
     owner: HWND,
+    controller: HWND,
     title: &str,
     current_modifiers: u32,
     current_vk: u32,
@@ -192,7 +193,7 @@ pub fn prompt_hotkey(
         ),
         &format_hotkey(keys.0, keys.1),
         is_dark,
-        Some(&mut keys),
+        Some((controller, &mut keys)),
     )?;
     is_valid_hotkey(keys.0, keys.1).then_some(keys)
 }
@@ -212,7 +213,7 @@ fn prompt_input(
     prompt: &str,
     initial: &str,
     is_dark: bool,
-    mut recording: Option<&mut (u32, u32)>,
+    mut recording: Option<(HWND, &mut (u32, u32))>,
 ) -> Option<String> {
     let owner = owner.0;
     let class = to_wide("LiteFences.Input");
@@ -374,9 +375,9 @@ fn prompt_input(
             -1 => break,
             _ => {}
         }
-        if let Some(keys) = recording.as_deref_mut() {
+        if let Some((controller, keys)) = recording.as_mut() {
             // 本程序已注册的组合键由系统转换为热键消息，录制期间不执行。
-            let hotkey = msg.hwnd == owner && msg.message == WM_HOTKEY;
+            let hotkey = msg.hwnd == controller.0 && msg.message == WM_HOTKEY;
             let keydown = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
                 // SAFETY: 仅检查消息是否来自对话框或其子控件。
                 && (msg.hwnd == hwnd || unsafe { IsChild(hwnd, msg.hwnd) } != 0);
@@ -387,7 +388,7 @@ fn prompt_input(
                     (held_modifiers(), msg.wParam as u32)
                 };
                 if is_valid_hotkey(mods, vk) {
-                    *keys = (mods, vk);
+                    **keys = (mods, vk);
                     // SAFETY: 只读编辑框同步复制组合键名称。
                     unsafe {
                         SetWindowTextW(edit, to_wide(format_hotkey(mods, vk)).as_ptr());

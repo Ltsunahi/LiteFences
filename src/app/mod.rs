@@ -1,6 +1,8 @@
 //! 控制器只在外层消息循环处理事件，避免菜单、OLE 等嵌套消息循环重入应用状态。
 mod self_test;
+mod settings;
 mod tray_actions;
+use crate::win32::settings_window::{SettingsAction, SettingsSnapshot, SettingsWindow};
 pub use self_test::run_self_test;
 
 use crate::model::i18n::{self, t};
@@ -78,7 +80,8 @@ enum Action {
     DisplayChanged,
     Fence(usize, FenceEvent),
     History(bool),
-    Toggle,
+    OpenSettings,
+    Settings(SettingsAction),
     DesktopDoubleClick,
     Check(i32, i32),
     Menu,
@@ -130,7 +133,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => queue(Action::Theme),
         tray::CALLBACK => match l as u32 {
             WM_RBUTTONUP | WM_CONTEXTMENU => queue(Action::Menu),
-            WM_LBUTTONUP => queue(Action::Toggle),
+            WM_LBUTTONUP => queue(Action::OpenSettings),
             _ => {}
         },
         WM_CLOSE => queue(Action::Quit),
@@ -203,6 +206,7 @@ struct Revision {
 }
 
 struct App {
+    settings_window: Option<SettingsWindow>,
     search: Option<QuickSearch>,
     cache: Rc<RefCell<IconCache>>,
     update_check: Option<update::PendingCheck>,
@@ -313,6 +317,11 @@ impl App {
             if let Err(e) = window.recreate_surface(shared.clone()) {
                 failure = Some(e);
             }
+        }
+        if let Some(window) = &self.settings_window
+            && let Err(e) = window.recreate_surface(shared.clone())
+        {
+            failure = Some(e);
         }
         if let Some(search) = &self.search
             && let Err(e) = search.recreate_surface(shared)
@@ -920,6 +929,7 @@ impl App {
         use FenceEvent::*;
         let n = self.config.groups.len();
         match event {
+            OpenSettings => queue(Action::OpenSettings),
             DeviceLost => self.device_lost = true,
             FocusSibling { id, reverse } => {
                 let windows = self.windows.borrow();
@@ -1374,7 +1384,7 @@ impl App {
         // SAFETY: 同步消息框返回前控制器及宽字符串均有效。
         unsafe {
             MessageBoxW(
-                self.hwnd,
+                self.dialog_owner(),
                 to_wide(text).as_ptr(),
                 to_wide("LiteFences").as_ptr(),
                 style,
@@ -1382,7 +1392,7 @@ impl App {
         }
     }
 
-    fn change_hotkey(&mut self, search: bool) {
+    fn change_hotkey(&mut self, search: bool, dialog_owner: HWND) {
         let owner = windows::Win32::Foundation::HWND(self.hwnd);
         let s = &self.config.settings;
         let hide_keys = (s.hotkey_modifiers, s.hotkey_key);
@@ -1405,7 +1415,14 @@ impl App {
             )
         };
         let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
-        let Some(keys) = dialog::prompt_hotkey(owner, title, old.0, old.1, dark) else {
+        let Some(keys) = dialog::prompt_hotkey(
+            windows::Win32::Foundation::HWND(dialog_owner),
+            owner,
+            title,
+            old.0,
+            old.1,
+            dark,
+        ) else {
             return;
         };
         if keys == other {
@@ -1578,7 +1595,9 @@ impl App {
                 }
             }
             Action::Check(x, y) => hooks::check_desktop(self.hwnd, x, y),
-            Action::ToggleHotkey | Action::Toggle => self.toggle_quick_hide(),
+            Action::OpenSettings => self.open_settings()?,
+            Action::Settings(action) => self.settings_action(action)?,
+            Action::ToggleHotkey => self.toggle_quick_hide(),
             Action::Theme => {
                 self.theme();
                 self.refresh_search();
@@ -1664,6 +1683,7 @@ pub fn run(reset: bool) -> io::Result<()> {
         topology_key: topology_key(&monitors),
         monitors,
         topologies: TopologyStore::load_from_path(&path.with_file_name("topologies.json")),
+        settings_window: None,
         search: None,
         cache: Rc::new(RefCell::new(IconCache::load(
             &config_dir().join("icons.bin"),
@@ -1761,16 +1781,33 @@ pub fn run(reset: bool) -> io::Result<()> {
             pending_desktop = false;
             queue(Action::DesktopChanged);
         }
+        let mut sync_settings = false;
         while let Some(action) = QUEUE.with_borrow_mut(|q| q.pop_front()) {
             if captured && matches!(action, Action::DesktopChanged) {
                 pending_desktop = true;
                 continue;
             }
+            sync_settings |= !matches!(
+                action,
+                Action::Settings(SettingsAction::Preview(_))
+                    | Action::SaveIcons
+                    | Action::Check(..)
+            );
             match app.process(action) {
                 Ok(false) => break 'pump,
                 Err(e) => log(&e.to_string()),
                 _ => {}
             }
+        }
+        if app
+            .settings_window
+            .as_ref()
+            .is_some_and(SettingsWindow::closed)
+        {
+            app.settings_window = None;
+        }
+        if sync_settings && let Some(window) = &app.settings_window {
+            window.refresh(app.settings_snapshot());
         }
         app.maintenance();
     }

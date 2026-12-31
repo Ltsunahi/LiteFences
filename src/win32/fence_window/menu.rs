@@ -98,6 +98,11 @@ impl Runtime {
                 return;
             }
             let Ok(menu) = CreatePopupMenu() else { return };
+            if item.is_none() {
+                let label = to_wide(i18n::settings());
+                let _ = AppendMenuW(menu, MF_STRING, 33, windows::core::PCWSTR(label.as_ptr()));
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            }
             for (i, label) in labels.iter().enumerate() {
                 if portal && i == 5 {
                     continue;
@@ -331,6 +336,7 @@ impl Runtime {
         } else {
             match cmd {
                 1 => self.toggle(),
+                33 => (self.emit)(FenceEvent::OpenSettings),
                 2 => (self.emit)(FenceEvent::Rename(id)),
                 18 => (self.emit)(FenceEvent::SetAlwaysOnTop(id, !pinned)),
                 19 if can_move => (self.emit)(FenceEvent::MoveToNextMonitor(id)),

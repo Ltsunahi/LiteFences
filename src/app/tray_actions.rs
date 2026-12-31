@@ -6,7 +6,7 @@ impl App {
         let takeover_active =
             self.config.settings.takeover_desktop && host::native_icons_hidden().unwrap_or(true);
         let snapshot_path = config_dir().join("snapshots.json");
-        let mut store = SnapshotStore::load_from_path(&snapshot_path).unwrap_or_else(|e| {
+        let store = SnapshotStore::load_from_path(&snapshot_path).unwrap_or_else(|e| {
             log(&format!("读取布局快照失败 {e}"));
             SnapshotStore::default()
         });
@@ -19,9 +19,22 @@ impl App {
             (self.undo.can_undo(), self.undo.can_redo()),
             &self.active_hotkeys,
         );
+        self.command(cmd, store, takeover_active, self.hwnd)
+    }
+    pub(super) fn command(
+        &mut self,
+        cmd: usize,
+        mut store: SnapshotStore,
+        takeover_active: bool,
+        dialog_owner: HWND,
+    ) -> io::Result<bool> {
+        let snapshot_path = config_dir().join("snapshots.json");
         let s = &mut self.config.settings;
         match cmd {
-            tray::HOTKEY | tray::SEARCH_HOTKEY => self.change_hotkey(cmd == tray::SEARCH_HOTKEY),
+            tray::SETTINGS => queue(Action::OpenSettings),
+            tray::HOTKEY | tray::SEARCH_HOTKEY => {
+                self.change_hotkey(cmd == tray::SEARCH_HOTKEY, dialog_owner)
+            }
             tray::CHECK_UPDATE => {
                 if let Some(check) = &mut self.update_check {
                     check.request_feedback();
@@ -61,7 +74,7 @@ impl App {
             tray::SAVE_LAYOUT => {
                 let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
                 if let Some(name) = dialog::prompt_text(
-                    windows::Win32::Foundation::HWND(self.hwnd),
+                    windows::Win32::Foundation::HWND(dialog_owner),
                     t("保存当前布局", "Save Current Layout"),
                     t("快照名称（可选）", "Snapshot name (optional)"),
                     "",
@@ -111,7 +124,7 @@ impl App {
             }
             tray::PORTAL => {
                 if let Some(dir) = dialog::pick_folder(
-                    windows::Win32::Foundation::HWND(self.hwnd),
+                    windows::Win32::Foundation::HWND(dialog_owner),
                     t("添加文件夹入口", "Add folder portal"),
                 ) {
                     self.undo.push((self.config.clone(), self.revision));
@@ -131,8 +144,23 @@ impl App {
                 }
             }
             tray::NEW => {
+                let mut name = format!("{} {}", t("新分组", "New fence"), self.config.groups.len());
+                if dialog_owner != self.hwnd {
+                    let dark = theme::resolve_palette(s.theme_mode, s.fence_opacity).is_dark;
+                    let Some(input) = dialog::prompt_text(
+                        windows::Win32::Foundation::HWND(dialog_owner),
+                        t("新建分组", "New Group"),
+                        t("分组名称", "Group name"),
+                        &name,
+                        dark,
+                    ) else {
+                        return Ok(true);
+                    };
+                    if !input.trim().is_empty() {
+                        name = input.trim().to_owned();
+                    }
+                }
                 self.undo.push((self.config.clone(), self.revision));
-                let name = format!("{} {}", t("新分组", "New fence"), self.config.groups.len());
                 self.config.groups.push(groups::new_group(name));
                 self.rebuild()?;
             }
@@ -175,7 +203,7 @@ impl App {
                 }
             }
             tray::IMPORT | tray::EXPORT => {
-                let owner = windows::Win32::Foundation::HWND(self.hwnd);
+                let owner = windows::Win32::Foundation::HWND(dialog_owner);
                 let result = if cmd == tray::IMPORT {
                     dialog::pick_open_json(owner, t("导入配置", "Import settings"))
                         .map(|p| self.import(&p))
@@ -195,7 +223,7 @@ impl App {
                     // SAFETY: 同步消息框返回前，窗口和字符串均有效。
                     unsafe {
                         MessageBoxW(
-                            self.hwnd,
+                            dialog_owner,
                             message.as_ptr(),
                             to_wide("LiteFences").as_ptr(),
                             MB_ICONERROR,
@@ -208,11 +236,31 @@ impl App {
                 shell::open_item(&config_dir());
             }
             tray::QUIT => return Ok(false),
-            10..=13 => s.backdrop = tray::MATERIALS[cmd - 10],
-            20..=22 => s.theme_mode = tray::THEMES[cmd - 20],
-            50..=52 => s.lang = i18n::LANGUAGES[cmd - 50].into(),
-            60..=63 => s.fence_opacity = tray::OPACITIES[cmd - 60],
-            30..=32 => s.density = tray::SIZES[cmd - 30].into(),
+            10..=13 => {
+                if let Some(&value) = tray::MATERIALS.get(cmd - 10) {
+                    s.backdrop = value;
+                }
+            }
+            20..=22 => {
+                if let Some(&value) = tray::THEMES.get(cmd - 20) {
+                    s.theme_mode = value;
+                }
+            }
+            50..=52 => {
+                if let Some(&value) = i18n::LANGUAGES.get(cmd - 50) {
+                    s.lang = value.into();
+                }
+            }
+            60..=63 => {
+                if let Some(&value) = tray::OPACITIES.get(cmd - 60) {
+                    s.fence_opacity = value;
+                }
+            }
+            30..=32 => {
+                if let Some(&value) = tray::SIZES.get(cmd - 30) {
+                    s.density = value.into();
+                }
+            }
             _ => {}
         }
         if matches!(

@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const LANGUAGES: [&str; 3] = ["auto", "zh", "en"];
 static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
+pub fn settings() -> &'static str {
+    t("设置…", "Settings...")
+}
+
 pub fn double_click_hide() -> &'static str {
     t("双击桌面空白隐藏", "Double-Click Desktop to Hide")
 }
@@ -178,6 +182,7 @@ mod tests {
         let previous = LANGUAGE.load(Ordering::Relaxed);
         set_language("zh");
         let labels = || (double_click_hide(), snap_to_edges(), add_files());
+        assert_eq!(settings(), "设置…");
         let zh_move = move_to_next_monitor();
         let zh_open = open_selected();
         let zh_labels = labels();
@@ -185,6 +190,7 @@ mod tests {
         let zh_commands = (check_on_startup(), clear_history(), clear_snapshots());
         let zh = format_tile_tooltip("文件", "path", true);
         set_language("en");
+        assert_eq!(settings(), "Settings...");
         let en_move = move_to_next_monitor();
         let en_open = open_selected();
         let en_labels = labels();

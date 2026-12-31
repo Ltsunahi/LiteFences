@@ -1008,3 +1008,118 @@ fn round(rect: D2D_RECT_F, r: f32) -> D2D1_ROUNDED_RECT {
 fn color(ColorRgba { r, g, b, a }: ColorRgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
+
+// 设置页沿用分区的交换链、字体缓存和玻璃画刷。进入绘制前完成所有可失败的资源创建。
+use crate::model::settings::Bounds;
+pub(super) enum Face {
+    Heading,
+    Label,
+    Body,
+    Caption,
+    Center,
+}
+pub(super) struct Canvas<'a> {
+    surface: &'a FenceSurface,
+    scale: f32,
+    palette: &'a FluentPalette,
+    heading: IDWriteTextFormat,
+    label: IDWriteTextFormat,
+    body: IDWriteTextFormat,
+    caption: IDWriteTextFormat,
+    center: IDWriteTextFormat,
+}
+impl Canvas<'_> {
+    fn pixels(&self, r: Bounds) -> D2D_RECT_F {
+        let d = self.scale;
+        rect(r.x * d, r.y * d, (r.x + r.w) * d, (r.y + r.h) * d)
+    }
+    pub fn text(&self, r: Bounds, value: &str, face: Face, ink: ColorRgba) {
+        let font = match face {
+            Face::Heading => &self.heading,
+            Face::Label => &self.label,
+            Face::Body => &self.body,
+            Face::Caption => &self.caption,
+            Face::Center => &self.center,
+        };
+        let s = self.surface;
+        // SAFETY: 字符缓冲区与布局矩形在同步绘制期间有效。
+        unsafe {
+            s.brush.SetColor(&color(ink));
+            s.dc.DrawText(
+                &value.encode_utf16().collect::<Vec<_>>(),
+                font,
+                &self.pixels(r),
+                &s.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+    pub fn fill(&self, r: Bounds, radius: f32, ink: ColorRgba) {
+        let s = self.surface;
+        // SAFETY: 画刷和上下文由当前表面持有，调用位于同一绘制帧。
+        unsafe {
+            s.brush.SetColor(&color(ink));
+            s.dc.FillRoundedRectangle(&round(self.pixels(r), radius * self.scale), &s.brush);
+        }
+    }
+    pub fn outline(&self, r: Bounds, radius: f32, ink: ColorRgba) {
+        let s = self.surface;
+        // SAFETY: 画刷和圆角矩形在同步描边期间有效。
+        unsafe {
+            s.brush.SetColor(&color(ink));
+            s.dc.DrawRoundedRectangle(
+                &round(self.pixels(r), radius * self.scale),
+                &s.brush,
+                self.scale,
+                None,
+            );
+        }
+    }
+    pub fn pill(&self, r: Bounds, ink: ColorRgba) {
+        self.surface.pill(
+            round(self.pixels(r), 9. * self.scale),
+            ink,
+            self.palette,
+            self.scale,
+        );
+    }
+}
+impl FenceSurface {
+    pub(super) fn render_settings(
+        &mut self,
+        d: f32,
+        p: &FluentPalette,
+        draw: impl FnOnce(&Canvas<'_>),
+    ) -> Result<()> {
+        self.prepare_glass(p)?;
+        let canvas = Canvas {
+            heading: self.font(25. * d, FontStyle::Title)?,
+            label: self.font(15. * d, FontStyle::Title)?,
+            body: self.font(14. * d, FontStyle::Normal)?,
+            caption: self.font(12.5 * d, FontStyle::Normal)?,
+            center: self.font(13. * d, FontStyle::Hint)?,
+            surface: self,
+            scale: d,
+            palette: p,
+        };
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        // SAFETY: 绘制闭包只使用本表面的同步绘图方法，开始和结束一一对应。
+        unsafe {
+            self.dc.BeginDraw();
+            self.dc.Clear(Some(&color(if p.high_contrast {
+                p.surface_tint
+            } else {
+                p.surface_tint
+                    .with_alpha(if p.liquid_glass { 0.60 } else { 0.78 })
+            })));
+            if let Some(g) = &self.glass {
+                self.dc.FillRectangle(&rect(0., 0., w, h * 0.36), &g.sheen);
+            }
+            draw(&canvas);
+            self.glass_rim(w, h, d, p);
+            self.dc.EndDraw(None, None)?;
+            self.chain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+}

@@ -6,6 +6,7 @@ pub mod dwm;
 pub mod fence_window;
 pub mod hooks;
 pub mod quick_search;
+pub mod settings_window;
 pub mod shell;
 pub mod theme;
 pub mod tray;

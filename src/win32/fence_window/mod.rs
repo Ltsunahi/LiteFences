@@ -75,6 +75,7 @@ impl FenceSpec {
 }
 #[derive(Debug)]
 pub enum FenceEvent {
+    OpenSettings,
     SetAlwaysOnTop(usize, bool),
     FitToContent(usize),
     MoveToNextMonitor(usize),
@@ -704,6 +705,15 @@ impl FenceWindow {
         drop(s);
         self.inner.material();
         self.inner.invalidate();
+    }
+    pub fn preview_opacity(&self, opacity: f32) {
+        let mut s = self.inner.state.borrow_mut();
+        s.spec.settings.fence_opacity = opacity;
+        if s.spec.opacity_override.is_none() {
+            s.apply_theme();
+            drop(s);
+            self.inner.invalidate();
+        }
     }
     pub fn set_opacity(&self, opacity: Option<f32>) {
         let mut s = self.inner.state.borrow_mut();

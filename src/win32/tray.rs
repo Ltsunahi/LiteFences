@@ -90,6 +90,7 @@ pub fn set_autostart(enabled: bool) -> bool {
     }
 }
 
+pub const SETTINGS: usize = 86;
 pub const CHECK_ON_STARTUP: usize = 76;
 pub const REBUILD_ICON_CACHE: usize = 84;
 pub const RESET_FENCE_OVERRIDES: usize = 85;
@@ -215,6 +216,8 @@ pub(crate) fn menu(
     if m.is_null() {
         return 0;
     }
+    item(m, SETTINGS, i18n::settings(), false);
+    separator(m);
     let hint = |label: &str, active: bool, modifiers, key| {
         if active {
             format!(
