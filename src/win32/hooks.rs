@@ -29,8 +29,8 @@ unsafe extern "system" fn foreground(
     _: u32,
 ) {
     let target = DESKTOP_TARGET.get();
-    if !target.is_null() && !hwnd.is_invalid() {
-        let msg = if super::desktop_host::is_desktop_window(hwnd) {
+    if !target.is_null() {
+        let msg = if super::desktop_host::is_shell_window_or_null(hwnd) {
             WM_APP_DESKTOP_RAISED
         } else {
             WM_APP_APP_FOREGROUND

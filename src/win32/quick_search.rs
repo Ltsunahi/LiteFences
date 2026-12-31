@@ -20,12 +20,20 @@ use std::{
     ptr::{null, null_mut},
     rc::Rc,
 };
-use windows::Win32::{Foundation::HWND as NativeWindow, UI::Controls::EM_GETSEL};
+use windows::Win32::{
+    Foundation::HWND as NativeWindow,
+    UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_POSFROMCHAR},
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Input::KeyboardAndMouse::*,
+        Shell::{DefSubclassProc, SetWindowSubclass},
+        WindowsAndMessaging::*,
+    },
 };
 
 pub(super) fn row_bounds(index: usize, width: f32, scale: f32) -> [f32; 4] {
@@ -67,7 +75,17 @@ impl Drop for Window {
         }
     }
 }
+#[derive(Default, PartialEq)]
+struct EditState {
+    query: String,
+    selection: (usize, usize),
+    caret: usize,
+    first: usize,
+    focused: bool,
+}
+
 pub struct QuickSearch {
+    input: EditState,
     surface: RefCell<Option<SearchSurface>>,
     loader: IconLoader,
     emit: Rc<dyn Fn(FenceEvent)>,
@@ -78,9 +96,40 @@ pub struct QuickSearch {
     scale: f32,
     entries: Vec<SearchRow>,
     matches: Vec<usize>,
-    no_matches: bool,
     selected: usize,
     wheel_delta: i32,
+}
+
+unsafe extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    parent: usize,
+) -> LRESULT {
+    // SAFETY: 先让同线程 EDIT 完成输入和选区更新，再通知父窗口读取状态。
+    unsafe {
+        let result = DefSubclassProc(hwnd, msg, w, l);
+        if matches!(
+            msg,
+            WM_KEYDOWN
+                | WM_KEYUP
+                | WM_CHAR
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_LBUTTONDBLCLK
+                | WM_IME_COMPOSITION
+                | WM_IME_ENDCOMPOSITION
+                | WM_SETFOCUS
+                | WM_KILLFOCUS
+                | windows::Win32::UI::Controls::EM_SETSEL
+        ) || (msg == WM_MOUSEMOVE && w & 1 != 0)
+        {
+            PostMessageW(parent as HWND, UPDATE, 0, 0);
+        }
+        result
+    }
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -233,18 +282,22 @@ impl QuickSearch {
             if window.font.is_null() {
                 return Err(io::Error::other("创建快速搜索字体失败"));
             }
+            if SetWindowSubclass(edit, Some(edit_proc), 1, hwnd as usize) == 0 {
+                return Err(io::Error::other("安装快速搜索输入回调失败"));
+            }
             SendMessageW(edit, WM_SETFONT, window.font as usize, 1);
         }
-        // 合成层置于 EDIT 下方，保留原生输入法及选区绘制。
+        // 合成层覆盖原生控件，EDIT 继续负责键盘、鼠标和输入法。
         let surface = SearchSurface::create(
             shared,
             NativeWindow(hwnd),
             width as u32,
             height as u32,
-            false,
+            true,
         )
         .map_err(io::Error::other)?;
         let mut search = Self {
+            input: EditState::default(),
             surface: RefCell::new(Some(surface)),
             loader,
             emit,
@@ -255,7 +308,6 @@ impl QuickSearch {
             scale,
             entries: vec![],
             matches: vec![],
-            no_matches: false,
             selected: 0,
             wheel_delta: 0,
         };
@@ -341,17 +393,57 @@ impl QuickSearch {
                 });
             }
         }
+        self.input = self.read_input();
         self.filter(previous)
     }
-    fn filter(&mut self, previous: Option<PathBuf>) -> io::Result<()> {
+    fn read_input(&self) -> EditState {
         // SAFETY: 为结尾零额外分配一个字符，控件与调用方同线程。
         let query = unsafe {
             let mut buf = vec![0; GetWindowTextLengthW(self.edit) as usize + 1];
             GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32);
             super::from_wide(&buf)
         };
+        let (start, end) = self.selection();
+        // EM_GETSEL 返回有序端点，通过原生光标位置识别反向选区。
+        let mut pos = POINT::default();
+        // SAFETY: 同线程读取光标坐标和单行 EDIT 的首个可见 UTF-16 位置。
+        unsafe {
+            let focused = GetFocus() == self.edit;
+            let caret = if focused
+                && start != end
+                && GetCaretPos(&mut pos) != 0
+                && SendMessageW(self.edit, EM_POSFROMCHAR, start, 0) as i16 as i32 == pos.x
+            {
+                start
+            } else {
+                end
+            };
+            EditState {
+                query,
+                selection: (start, end),
+                caret,
+                focused,
+                first: SendMessageW(self.edit, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize,
+            }
+        }
+    }
+    fn update_input(&mut self) -> io::Result<()> {
+        let next = self.read_input();
+        if self.input == next {
+            return Ok(());
+        }
+        let changed = self.input.query != next.query;
+        self.input = next;
+        if changed {
+            self.filter(None)
+        } else {
+            self.draw()
+        }
+    }
+    fn filter(&mut self, previous: Option<PathBuf>) -> io::Result<()> {
+        let query = &self.input.query;
         self.matches = quick_matches(
-            &query,
+            query,
             self.entries.iter().map(|entry| (&entry.key, entry.usage)),
         );
         self.matches.retain(|&i| i < self.entries.len());
@@ -372,7 +464,7 @@ impl QuickSearch {
             }
         }
         self.wheel_delta = 0;
-        self.no_matches = !query.trim().is_empty() && self.matches.is_empty();
+        let no_matches = !query.trim().is_empty() && self.matches.is_empty();
         self.selected = previous
             .and_then(|path| {
                 self.matches
@@ -381,7 +473,7 @@ impl QuickSearch {
             })
             .unwrap_or(0);
         let width = (600. * self.scale).round() as i32;
-        let rows = self.matches.len() + usize::from(self.no_matches);
+        let rows = self.matches.len() + usize::from(no_matches);
         let height = ((70. + 48. * rows as f32) * self.scale).round() as i32;
         // SAFETY: 搜索栏位置不动，列表高度随结果数量变化，不抢焦点。
         if unsafe {
@@ -404,7 +496,7 @@ impl QuickSearch {
     pub fn recreate_surface(&self, shared: Rc<D2dShared>) -> windows::core::Result<()> {
         self.surface.take();
         let (w, h) = self.size;
-        let surface = SearchSurface::create(shared, NativeWindow(self.window.hwnd), w, h, false)?;
+        let surface = SearchSurface::create(shared, NativeWindow(self.window.hwnd), w, h, true)?;
         self.surface.replace(Some(surface));
         self.render()
     }
@@ -420,8 +512,15 @@ impl QuickSearch {
             .filter_map(|&i| self.entries.get(i))
             .collect();
         surface.render_search(
+            super::d2d::SearchInput {
+                query: &self.input.query,
+                placeholder: i18n::quick_search_hint(),
+                selection: self.input.selection,
+                focused: self.input.focused,
+                first: self.input.first,
+                caret: self.input.caret,
+            },
             &rows,
-            self.no_matches,
             self.selected,
             self.scale,
             &self.palette,
@@ -463,7 +562,7 @@ impl QuickSearch {
             active
         }
     }
-    fn has_selection(&self) -> bool {
+    fn selection(&self) -> (usize, usize) {
         let (mut start, mut end) = (0u32, 0u32);
         // SAFETY: 同线程 EDIT 同步写入两个有效的 DWORD，避免长文本位置被截断。
         unsafe {
@@ -474,7 +573,7 @@ impl QuickSearch {
                 (&raw mut end) as isize,
             );
         }
-        start != end
+        (start as usize, end as usize)
     }
     fn step_selection(&mut self, steps: i32) -> io::Result<()> {
         if steps != 0 && self.matches.len() > 1 {
@@ -494,7 +593,7 @@ impl QuickSearch {
             self.step_selection(-steps)?;
         } else if msg.hwnd == self.window.hwnd {
             match msg.message {
-                UPDATE => self.filter(None)?,
+                UPDATE => self.update_input()?,
                 WM_MOUSEMOVE | WM_LBUTTONUP => {
                     let x = msg.lParam as i16 as f32;
                     let y = (msg.lParam >> 16) as i16 as f32;
@@ -541,7 +640,7 @@ impl QuickSearch {
                 VK_RETURN if ctrl && shift => self.accept(FenceEvent::RunAsAdmin),
                 VK_RETURN if ctrl => self.accept(FenceEvent::RevealInExplorer),
                 VK_RETURN => self.accept(FenceEvent::OpenItem),
-                VK_C if ctrl && !shift && n > 0 && !self.has_selection() => {
+                VK_C if ctrl && !shift && n > 0 && matches!(self.selection(), (a,b) if a == b) => {
                     self.accept(|path| FenceEvent::CopyPaths(vec![path]));
                 }
                 VK_ESCAPE => self.hide(),

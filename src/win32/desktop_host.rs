@@ -3,7 +3,10 @@ use std::{fs, path::Path};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::Gdi::*,
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            Gdi::*,
+        },
         System::Variant::VARIANT,
         UI::{Accessibility::*, HiDpi::*, WindowsAndMessaging::*},
     },
@@ -85,21 +88,74 @@ pub fn pin_to_topmost(hwnd: HWND) {
 
 pub fn unpin_from_topmost(hwnd: HWND) {
     set_z_order(hwnd, HWND_NOTOPMOST);
-    arrange_desktop_fences(&[hwnd], is_desktop_foreground());
+    arrange_desktop_fences(&[hwnd], is_desktop_raised());
 }
 
-pub(super) fn is_desktop_window(hwnd: HWND) -> bool {
-    if hwnd.is_invalid() {
+fn window_class(hwnd: HWND) -> String {
+    let mut class = [0u16; 256];
+    // SAFETY: 类名写入栈上缓冲区，窗口失效时长度为零。
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    String::from_utf16_lossy(class.get(..len as usize).unwrap_or_default())
+}
+
+pub(super) fn is_shell_window_or_null(hwnd: HWND) -> bool {
+    hwnd.is_invalid()
+        || matches!(
+            window_class(hwnd).as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        )
+}
+
+pub fn is_desktop_raised() -> bool {
+    let Some(mut current) = desktop_root() else {
+        return false;
+    };
+    // SAFETY: 仅查询当前前台窗口，允许切换期间返回空句柄。
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() && fg != current {
+        match window_class(fg).as_str() {
+            "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
+            "WorkerW" if desktop_view(Some(fg)).is_some() => {}
+            _ => return false,
+        }
+    }
+    for _ in 0..512 {
+        let mut pid = 0;
+        let mut rect = RECT::default();
+        let mut cloaked = 0u32;
+        // SAFETY: 只读枚举顶层窗口，输出参数为局部变量，遮蔽标记按 DWORD 传入。
+        unsafe {
+            let Ok(next) = GetWindow(current, GW_HWNDPREV) else {
+                return true;
+            };
+            current = next;
+            if GetWindowThreadProcessId(next, Some(&mut pid)) == 0
+                || pid == std::process::id()
+                || !IsWindowVisible(next).as_bool()
+                || IsIconic(next).as_bool()
+                || GetWindowLongW(next, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+                || GetWindowRect(next, &mut rect).is_err()
+                || rect.right <= rect.left
+                || rect.bottom <= rect.top
+                || is_shell_window_or_null(next)
+            {
+                continue;
+            }
+            if DwmGetWindowAttribute(
+                next,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+            {
+                continue;
+            }
+        }
         return false;
     }
-    // SAFETY: 只查询窗口根节点和桌面视图，窗口消失时返回失败。
-    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    !root.is_invalid() && desktop_view(Some(root)).is_some()
-}
-
-pub fn is_desktop_foreground() -> bool {
-    // SAFETY: 仅获取当前前台窗口句柄。
-    is_desktop_window(unsafe { GetForegroundWindow() })
+    false
 }
 
 fn desktop_root() -> Option<HWND> {
@@ -107,7 +163,6 @@ fn desktop_root() -> Option<HWND> {
 }
 
 pub fn arrange_desktop_fences(hwnds: &[HWND], above_desktop: bool) {
-    let after = if above_desktop { HWND_TOP } else { HWND_BOTTOM };
     for &hwnd in hwnds {
         // SAFETY: 仅查询和恢复控制器传入的本线程分组窗口，不持有窗口状态借用。
         unsafe {
@@ -121,7 +176,13 @@ pub fn arrange_desktop_fences(hwnds: &[HWND], above_desktop: bool) {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
-        set_z_order(hwnd, after);
+        if above_desktop {
+            // 跨过显示桌面时抬升的 WorkerW，随即退出置顶层。
+            set_z_order(hwnd, HWND_TOPMOST);
+            set_z_order(hwnd, HWND_NOTOPMOST);
+        } else {
+            set_z_order(hwnd, HWND_BOTTOM);
+        }
     }
 }
 
@@ -164,7 +225,7 @@ pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
     if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() }
         && pos.hwndInsertAfter != HWND_NOTOPMOST
         && !pos.flags.contains(SWP_NOZORDER)
-        && !is_desktop_foreground()
+        && !is_desktop_raised()
     {
         pos.hwndInsertAfter = HWND_BOTTOM;
     }

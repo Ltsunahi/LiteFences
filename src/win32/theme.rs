@@ -72,7 +72,7 @@ impl FluentPalette {
         if self.high_contrast {
             self.surface_tint
         } else if self.is_dark {
-            ColorRgba::rgb(43, 43, 48)
+            ColorRgba::rgb(44, 44, 50)
         } else {
             ColorRgba::rgb(255, 255, 255)
         }

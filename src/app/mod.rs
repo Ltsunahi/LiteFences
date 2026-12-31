@@ -723,7 +723,7 @@ impl App {
             w.quick_show(!self.hidden);
         }
         if !self.hidden {
-            self.arrange_fences(host::is_desktop_foreground());
+            self.arrange_fences(host::is_desktop_raised());
         }
         tray::update(self.hwnd, self.hidden);
     }
@@ -1684,14 +1684,16 @@ impl App {
             Action::OpenSettings => self.open_settings()?,
             Action::Settings(action) => self.settings_action(action)?,
             Action::DesktopRaised => {
-                self.arrange_fences(true);
-                // SAFETY: 控制器存活，同一编号重置一次性计时，等待 Win+D 动画结束。
-                unsafe {
-                    SetTimer(self.hwnd, DESKTOP_SETTLE_TIMER, 60, None);
+                if host::is_desktop_raised() {
+                    self.arrange_fences(true);
+                    // SAFETY: 控制器存活，同一编号重置一次性计时，等待 Win+D 动画结束。
+                    unsafe {
+                        SetTimer(self.hwnd, DESKTOP_SETTLE_TIMER, 80, None);
+                    }
                 }
             }
             Action::DesktopSettled => {
-                if host::is_desktop_foreground() {
+                if host::is_desktop_raised() {
                     self.arrange_fences(true);
                 }
             }
@@ -1704,7 +1706,6 @@ impl App {
             }
             Action::ToggleHotkey => {
                 if !self.hidden
-                    && host::is_desktop_foreground()
                     && self
                         .windows
                         .borrow()

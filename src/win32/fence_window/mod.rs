@@ -844,10 +844,7 @@ impl Runtime {
         if self.state.borrow().spec.always_on_top {
             desktop_host::pin_to_topmost(self.hwnd);
         } else {
-            desktop_host::arrange_desktop_fences(
-                &[self.hwnd],
-                desktop_host::is_desktop_foreground(),
-            );
+            desktop_host::arrange_desktop_fences(&[self.hwnd], desktop_host::is_desktop_raised());
         }
     }
     fn invalidate(&self) {

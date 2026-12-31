@@ -154,6 +154,77 @@ fn properties() -> D2D1_BITMAP_PROPERTIES1 {
 // 搜索窗口与分组共用交换链和合成效果。
 pub(super) type SearchSurface = FenceSurface;
 
+pub(super) struct SearchInput<'a> {
+    pub query: &'a str,
+    pub placeholder: &'a str,
+    pub selection: (usize, usize),
+    pub focused: bool,
+    pub caret: usize,
+    pub first: usize,
+}
+
+struct InputLayout {
+    text: IDWriteTextLayout,
+    origin: f32,
+    caret: f32,
+    highlights: Vec<DWRITE_HIT_TEST_METRICS>,
+}
+
+impl SearchInput<'_> {
+    fn layout(
+        &self,
+        factory: &IDWriteFactory,
+        font: &IDWriteTextFormat,
+        width: f32,
+        d: f32,
+    ) -> Result<InputLayout> {
+        let empty = self.query.is_empty();
+        let value = if empty { self.placeholder } else { self.query };
+        let wide: Vec<_> = value.encode_utf16().collect();
+        // EDIT 和 DirectWrite 均使用 UTF-16 偏移，提示文字不参与选区计算。
+        let index = |i: usize| if empty { 0 } else { i.min(wide.len()) as u32 };
+        let start = index(self.selection.0);
+        let length = index(self.selection.1).saturating_sub(start);
+        // SAFETY: 排版同步复制文本，命中测试使用有效输出变量和切片，所有操作在 BeginDraw 前完成。
+        unsafe {
+            let text = factory.CreateTextLayout(&wide, font, width, 27. * d)?;
+            text.SetTrimming(&DWRITE_TRIMMING::default(), None)?;
+            let x_at = |i| -> Result<f32> {
+                let mut x = 0.;
+                let mut y = 0.;
+                let mut hit = DWRITE_HIT_TEST_METRICS::default();
+                text.HitTestTextPosition(index(i), false, &mut x, &mut y, &mut hit)?;
+                Ok(x)
+            };
+            let caret = x_at(self.caret)?;
+            let scroll = x_at(self.first)?.max(caret + 1.5 * d - width).min(caret);
+            let origin = 54. * d - scroll;
+            let mut highlights = Vec::new();
+            if length > 0 {
+                let mut count = 0;
+                // 双向文字可能产生多个矩形，先查询所需容量。
+                let _ = text.HitTestTextRange(start, length, origin, 19. * d, None, &mut count);
+                highlights.resize(count as usize, DWRITE_HIT_TEST_METRICS::default());
+                text.HitTestTextRange(
+                    start,
+                    length,
+                    origin,
+                    19. * d,
+                    Some(&mut highlights),
+                    &mut count,
+                )?;
+                highlights.truncate(count as usize);
+            }
+            Ok(InputLayout {
+                text,
+                origin,
+                caret: origin + caret,
+                highlights,
+            })
+        }
+    }
+}
+
 impl FenceSurface {
     pub(super) fn fade_in(&self) -> Result<()> {
         self.fade(true)
@@ -445,13 +516,21 @@ impl FenceSurface {
 
     pub(super) fn render_search(
         &mut self,
+        input: SearchInput<'_>,
         rows: &[&super::quick_search::SearchRow],
-        no_matches: bool,
         selected: usize,
         d: f32,
         p: &FluentPalette,
         loader: &IconLoader,
     ) -> Result<()> {
+        let no_matches = rows.is_empty() && !input.query.trim().is_empty();
+        let input_font = self.font(19. * d, FontStyle::Normal)?;
+        let layout = input.layout(
+            &self.shared.write,
+            &input_font,
+            self.size.0 as f32 - 80. * d,
+            d,
+        )?;
         let label = self.font(
             15. * d,
             if no_matches {
@@ -470,12 +549,12 @@ impl FenceSurface {
             (p.surface_tint, p.border)
         } else if p.is_dark {
             (
-                ColorRgba::rgb(24, 24, 28).with_alpha(0.86),
+                ColorRgba::rgb(28, 28, 32).with_alpha(0.95),
                 ColorRgba::rgb(255, 255, 255).with_alpha(0.14),
             )
         } else {
             (
-                ColorRgba::rgb(245, 245, 249).with_alpha(0.90),
+                ColorRgba::rgb(248, 248, 252).with_alpha(0.96),
                 ColorRgba::rgb(0, 0, 0).with_alpha(0.12),
             )
         };
@@ -501,10 +580,9 @@ impl FenceSurface {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
 
             dc.FillRectangle(&rect(0., 0., w, h), ink(surface));
-            dc.FillRoundedRectangle(
-                &round(rect(10. * d, 10. * d, w - 10. * d, 54. * d), 7. * d),
-                ink(p.search_field()),
-            );
+            let field = round(rect(10. * d, 10. * d, w - 10. * d, 54. * d), 7. * d);
+            dc.FillRoundedRectangle(&field, ink(p.search_field()));
+            dc.DrawRoundedRectangle(&field, ink(border), 1., None);
             dc.FillRectangle(&rect(15. * d, 52. * d, w - 15. * d, 54. * d), ink(p.accent));
             let point = |x, y| {
                 let mut v = D2D1_ELLIPSE::default().point;
@@ -512,6 +590,38 @@ impl FenceSurface {
                 v.Y = y;
                 v
             };
+            dc.PushAxisAlignedClip(
+                &rect(54. * d, 15. * d, w - 26. * d, 49. * d),
+                D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+            for hit in layout.highlights {
+                dc.FillRectangle(
+                    &rect(
+                        hit.left,
+                        hit.top,
+                        hit.left + hit.width,
+                        hit.top + hit.height,
+                    ),
+                    ink(p.accent.with_alpha(0.35)),
+                );
+            }
+            dc.DrawTextLayout(
+                point(layout.origin, 19. * d),
+                &layout.text,
+                ink(if input.query.is_empty() {
+                    p.text_secondary
+                } else {
+                    p.text_primary
+                }),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+            if input.focused {
+                dc.FillRectangle(
+                    &rect(layout.caret, 22. * d, layout.caret + 1.5 * d, 42. * d),
+                    ink(p.accent),
+                );
+            }
+            dc.PopAxisAlignedClip();
             let center = point(30. * d, 30. * d);
             dc.DrawEllipse(
                 &D2D1_ELLIPSE {
@@ -1152,5 +1262,63 @@ impl FenceSurface {
             self.dc.EndDraw(None, None)?;
             self.chain.Present(1, DXGI_PRESENT(0)).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_layout_tracks_utf16_selection_and_scroll() -> Result<()> {
+        // SAFETY: 共享工厂创建独立文本格式，字体名和区域名均为静态宽字符串。
+        let (factory, font) = unsafe {
+            let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let font = factory.CreateTextFormat(
+                w!("Segoe UI Variable Text"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                19.,
+                w!("zh-CN"),
+            )?;
+            font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            (factory, font)
+        };
+        let mut input = SearchInput {
+            query: "",
+            placeholder: "搜索",
+            selection: (0, 0),
+            focused: true,
+            first: 0,
+            caret: 0,
+        };
+        let empty = input.layout(&factory, &font, 520., 1.)?;
+        assert_eq!(empty.caret, 54.);
+        assert!(empty.highlights.is_empty());
+
+        input.query = "中😀文";
+        input.selection = (1, 3);
+        input.caret = 3;
+        let selected = input.layout(&factory, &font, 520., 1.)?;
+        assert_eq!(
+            selected
+                .highlights
+                .iter()
+                .map(|hit| hit.length)
+                .sum::<u32>(),
+            2
+        );
+        input.caret = 1;
+        assert!(input.layout(&factory, &font, 520., 1.)?.caret < selected.caret);
+
+        input.query = "abcdefghijklmnopqrst";
+        input.selection = (20, 20);
+        input.caret = 20;
+        let scrolled = input.layout(&factory, &font, 80., 1.)?;
+        assert!(scrolled.origin < 54.);
+        assert!((54.0..134.0).contains(&scrolled.caret));
+        Ok(())
     }
 }
