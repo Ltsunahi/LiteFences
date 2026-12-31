@@ -31,34 +31,16 @@ pub fn animations_enabled() -> bool {
 }
 
 pub fn is_foreground_fullscreen() -> bool {
-    // SAFETY: 只查询前台窗口，进程号和类名写入局部缓冲区。
+    // SAFETY: 只查询当前前台窗口，允许返回空句柄。
     let hwnd = unsafe { GetForegroundWindow() };
     let mut pid = 0;
-    let mut class = [0u16; 256];
-    // SAFETY: 句柄仅用于查询，窗口已销毁时按查询失败处理。
-    let len = unsafe {
-        if hwnd.is_invalid()
+    // SAFETY: 句柄仅用于查询，进程号写入局部变量。
+    if unsafe {
+        hwnd.is_invalid()
             || IsIconic(hwnd).as_bool()
             || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
             || pid == std::process::id()
-        {
-            return false;
-        }
-        GetClassNameW(hwnd, &mut class)
-    };
-    if len == 0
-        || matches!(
-            String::from_utf16_lossy(class.get(..len as usize).unwrap_or_default()).as_str(),
-            "Progman"
-                | "WorkerW"
-                | "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "Windows.UI.Core.CoreWindow"
-                | "XamlExplorerHostIslandWindow"
-                | "NotifyIconOverflowWindow"
-                | "TaskListThumbnailWnd"
-                | "Shell_InputSwitchTopLevelWindow"
-        )
+    } || is_shell_window_or_null(hwnd)
     {
         return false;
     }
@@ -102,7 +84,15 @@ pub(super) fn is_shell_window_or_null(hwnd: HWND) -> bool {
     hwnd.is_invalid()
         || matches!(
             window_class(hwnd).as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            "" | "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow"
+                | "NotifyIconOverflowWindow"
+                | "TaskListThumbnailWnd"
+                | "Shell_InputSwitchTopLevelWindow"
         )
 }
 
@@ -110,15 +100,7 @@ pub fn is_desktop_raised() -> bool {
     let Some(mut current) = desktop_root() else {
         return false;
     };
-    // SAFETY: 仅查询当前前台窗口，允许切换期间返回空句柄。
-    let fg = unsafe { GetForegroundWindow() };
-    if !fg.is_invalid() && fg != current {
-        match window_class(fg).as_str() {
-            "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
-            "WorkerW" if desktop_view(Some(fg)).is_some() => {}
-            _ => return false,
-        }
-    }
+    // Win+D 后焦点可能转到分组或外壳浮层，只按桌面上方的实际窗口判断。
     for _ in 0..512 {
         let mut pid = 0;
         let mut rect = RECT::default();
@@ -129,11 +111,13 @@ pub fn is_desktop_raised() -> bool {
                 return true;
             };
             current = next;
+            let style = GetWindowLongW(next, GWL_EXSTYLE) as u32;
             if GetWindowThreadProcessId(next, Some(&mut pid)) == 0
                 || pid == std::process::id()
                 || !IsWindowVisible(next).as_bool()
                 || IsIconic(next).as_bool()
-                || GetWindowLongW(next, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+                || style & WS_EX_TOPMOST.0 != 0
+                || (style & WS_EX_TOOLWINDOW.0 != 0 && GetWindowTextLengthW(next) == 0)
                 || GetWindowRect(next, &mut rect).is_err()
                 || rect.right <= rect.left
                 || rect.bottom <= rect.top
@@ -155,11 +139,11 @@ pub fn is_desktop_raised() -> bool {
         }
         return false;
     }
-    false
+    true
 }
 
 fn desktop_root() -> Option<HWND> {
-    desktop_view(None).map(|(root, _)| root)
+    desktop_view().map(|(root, _)| root)
 }
 
 pub fn arrange_desktop_fences(hwnds: &[HWND], above_desktop: bool) {
@@ -222,10 +206,15 @@ fn set_z_order(hwnd: HWND, after: HWND) {
 /// 仅可在 WM_WINDOWPOSCHANGING 中传入该消息独占可写的 WINDOWPOS 指针。
 pub unsafe fn keep_at_bottom_in_windowposchanging(lparam: LPARAM) {
     // SAFETY: 消息分发期间由调用方保证 WINDOWPOS 有效。
-    if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() }
-        && pos.hwndInsertAfter != HWND_NOTOPMOST
+    if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() } {
+        constrain_z_order(pos, is_desktop_raised);
+    }
+}
+
+fn constrain_z_order(pos: &mut WINDOWPOS, desktop_raised: impl FnOnce() -> bool) {
+    if pos.hwndInsertAfter != HWND_NOTOPMOST
         && !pos.flags.contains(SWP_NOZORDER)
-        && !is_desktop_raised()
+        && !desktop_raised()
     {
         pos.hwndInsertAfter = HWND_BOTTOM;
     }
@@ -236,7 +225,7 @@ pub fn register_taskbar_created_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
-fn desktop_view(candidate: Option<HWND>) -> Option<(HWND, HWND)> {
+fn desktop_view() -> Option<(HWND, HWND)> {
     // SAFETY: 只查询窗口句柄和进程号，输出指针指向局部变量。
     unsafe {
         let mut explorer = 0;
@@ -244,21 +233,10 @@ fn desktop_view(candidate: Option<HWND>) -> Option<(HWND, HWND)> {
         if explorer == 0 {
             return None;
         }
-        // 普通应用切到前台时无需枚举桌面宿主。
-        if let Some(hwnd) = candidate {
-            let mut pid = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid != explorer {
-                return None;
-            }
-        }
         for class in [w!("Progman"), w!("WorkerW")] {
             let mut after = None;
             while let Ok(root) = FindWindowExW(None, after, class, PCWSTR::null()) {
                 after = Some(root);
-                if candidate.is_some_and(|hwnd| hwnd != root) {
-                    continue;
-                }
                 let mut pid = 0;
                 GetWindowThreadProcessId(root, Some(&mut pid));
                 if pid != explorer {
@@ -277,7 +255,7 @@ fn desktop_view(candidate: Option<HWND>) -> Option<(HWND, HWND)> {
 }
 
 fn shell_view() -> Option<(HWND, HWND, HWND)> {
-    let (root, view) = desktop_view(None)?;
+    let (root, view) = desktop_view()?;
     // SAFETY: 仅查询桌面视图的子窗口，Explorer 重启期间允许列表暂时不存在。
     let list =
         unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null()) }.ok()?;
@@ -440,16 +418,16 @@ fn pin_preserves_geometry_and_flags() {
     let mut pos = WINDOWPOS {
         // 使用非空占位句柄，避免与 HWND_TOP 相等。
         hwnd: HWND(std::ptr::dangling_mut::<u32>().cast()),
-        hwndInsertAfter: HWND_TOPMOST,
+        hwndInsertAfter: HWND_TOP,
         x: -100,
         cy: 200,
         flags: SWP_NOACTIVATE,
         ..Default::default()
     };
-    // SAFETY: pos 在调用期间独占可写。
-    unsafe { keep_at_bottom_in_windowposchanging(LPARAM((&raw mut pos) as isize)) }
-    // 桌面层级随时可能变化，不能依赖第二次查询返回相同句柄。
-    assert_ne!(pos.hwndInsertAfter, HWND_TOPMOST);
+    constrain_z_order(&mut pos, || true);
+    assert_eq!(pos.hwndInsertAfter, HWND_TOP);
+    constrain_z_order(&mut pos, || false);
+    assert_eq!(pos.hwndInsertAfter, HWND_BOTTOM);
     pos.hwndInsertAfter = HWND_NOTOPMOST;
     // SAFETY: pos 在调用期间独占可写。
     unsafe { keep_at_bottom_in_windowposchanging(LPARAM((&raw mut pos) as isize)) }

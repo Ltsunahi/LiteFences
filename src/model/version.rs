@@ -69,6 +69,43 @@ pub fn format_hotkey(modifiers: u32, vk: u32) -> String {
     text
 }
 
+#[derive(serde::Deserialize)]
+pub struct Release {
+    pub tag_name: String,
+    pub html_url: String,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub browser_download_url: String,
+}
+
+impl Release {
+    pub fn msi_download_url(&self) -> Option<&str> {
+        self.assets
+            .iter()
+            .find(|asset| {
+                asset.name.to_ascii_lowercase().ends_with(".msi")
+                    && asset.browser_download_url.starts_with("https://")
+            })
+            .map(|asset| asset.browser_download_url.as_str())
+    }
+}
+
+pub fn installer_filename(tag: &str) -> Option<String> {
+    let (major, minor, patch) = parse_semver(tag)?;
+    Some(format!("LiteFences-update-{major}.{minor}.{patch}.msi"))
+}
+
+pub fn safe_upgrade_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['"', '&', '|', '%', '!', '^', '<', '>'])
+        && !path.chars().any(char::is_control)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +170,44 @@ mod tests {
             0, 16, 17, 18, 91, 92, 160, 161, 162, 163, 164, 165, 255, 256,
         ] {
             assert!(!is_valid_hotkey(3, key));
+        }
+    }
+    #[test]
+    fn selects_first_https_msi() -> serde_json::Result<()> {
+        let mut release: Release =
+            serde_json::from_str(r#"{"tag_name":"v2.0.0","html_url":"https://github.com/"}"#)?;
+        assert_eq!(release.msi_download_url(), None);
+        release.assets = serde_json::from_str(
+            r#"[
+            {"name":"a.msi.zip","browser_download_url":"https://example.com/zip"},
+            {"name":"a.msi","browser_download_url":"http://example.com/plain"},
+            {"name":"b.MsI","browser_download_url":"https://example.com/first"},
+            {"name":"c.msi","browser_download_url":"https://example.com/second"}
+        ]"#,
+        )?;
+        assert_eq!(
+            release.msi_download_url(),
+            Some("https://example.com/first")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn installer_uses_only_numeric_version() {
+        assert_eq!(
+            installer_filename("v1.02.3-../../evil&cmd").as_deref(),
+            Some("LiteFences-update-1.2.3.msi")
+        );
+        assert_eq!(installer_filename("../bad"), None);
+    }
+
+    #[test]
+    fn upgrade_paths_reject_shell_syntax() {
+        assert!(safe_upgrade_path(r"C:\用户\App Files (x64)\litefences.exe"));
+        for path in [
+            "", "a\"b", "a&b", "a|b", "a\rb", "a\nb", "%TEMP%", "!x!", "a^b", "a>b", "a\0b",
+        ] {
+            assert!(!safe_upgrade_path(path));
         }
     }
 }

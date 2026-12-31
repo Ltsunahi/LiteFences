@@ -174,6 +174,13 @@ pub fn new_group_and_move() -> &'static str {
     t("新建分组并移入…", "New Group & Move Here...")
 }
 
+pub fn update_prompt(tag: &str, current: &str) -> String {
+    t(
+        &format!("发现新版本 {tag}（当前 v{current}），是否立即下载并自动更新？"),
+        &format!("New version {tag} is available (current v{current}). Download and install automatically now?"),
+    ).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1950,13 +1950,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         _ if !rt.alive.get() => return default(),
         WM_WINDOWPOSCHANGING => {
             let s = rt.state.borrow();
-            if !s.spec.always_on_top && !s.resizing && s.drag.is_none() {
+            let follow_desktop = !s.spec.always_on_top && !s.resizing && s.drag.is_none();
+            drop(s);
+            if follow_desktop {
                 // SAFETY: 当前消息携带可写 WINDOWPOS。
                 unsafe {
                     desktop_host::keep_at_bottom_in_windowposchanging(l);
                 }
             }
-            drop(s);
             return default();
         }
         // 仅在用户主动点击时接收键盘输入，显示和刷新仍不抢焦点。

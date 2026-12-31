@@ -36,7 +36,12 @@ impl App {
                 self.change_hotkey(cmd == tray::SEARCH_HOTKEY, dialog_owner)
             }
             tray::CHECK_UPDATE => {
-                if let Some(check) = &mut self.update_check {
+                if self.update_download.is_some() {
+                    self.message(
+                        t("正在下载安装包。", "Downloading the installer."),
+                        MB_ICONINFORMATION,
+                    );
+                } else if let Some(check) = &mut self.update_check {
                     check.request_feedback();
                 } else {
                     self.update_check = Some(update::check(self.hwnd, false));

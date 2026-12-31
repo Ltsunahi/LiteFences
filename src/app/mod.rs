@@ -69,6 +69,7 @@ const DESKTOP_SETTLE_TIMER: usize = 4;
 
 enum Action {
     UpdateResult,
+    UpdateDownloaded,
     SaveIcons,
     RetryDevice,
     SearchHotkey,
@@ -135,6 +136,7 @@ unsafe extern "system" fn controller(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         }
         WM_HOTKEY if w == hooks::SEARCH_ID as usize => queue(Action::SearchHotkey),
         WM_DISPLAYCHANGE => queue(Action::DisplayChanged),
+        update::WM_APP_UPDATE_DOWNLOADED => queue(Action::UpdateDownloaded),
         update::WM_APP_UPDATE_RESULT => queue(Action::UpdateResult),
         watcher::WM_APP_DESKTOP_CHANGED => queue(Action::DesktopChanged),
         WM_HOTKEY if w == 1 => queue(Action::ToggleHotkey),
@@ -226,6 +228,8 @@ struct App {
     settings_window: Option<SettingsWindow>,
     search: Option<QuickSearch>,
     cache: Rc<RefCell<IconCache>>,
+    desktop_settle_remaining: u8,
+    update_download: Option<(update::PendingDownload, String)>,
     update_check: Option<update::PendingCheck>,
     save_pending: bool,
     device_lost: bool,
@@ -1601,19 +1605,27 @@ impl App {
             }
             return;
         };
-        let tag = release.tag_name;
-        if crate::model::version::is_newer_version(env!("CARGO_PKG_VERSION"), &tag) {
-            let prompt = t(
-                &format!("发现新版本 {tag}，是否打开 GitHub 发布页？"),
-                &format!("Version {tag} is available. Open the GitHub release page?"),
-            )
-            .to_owned();
-            if self.message(&prompt, MB_YESNO | MB_ICONINFORMATION) == IDYES
-                && !shell::open_url(&release.html_url)
-            {
-                self.message(
-                    t("无法打开发布页。", "Could not open the release page."),
-                    MB_ICONWARNING,
+        let tag = &release.tag_name;
+        let current = env!("CARGO_PKG_VERSION");
+        if crate::model::version::is_newer_version(current, tag) {
+            if let Some(url) = release.msi_download_url() {
+                if self.update_download.is_none()
+                    && self.message(
+                        &i18n::update_prompt(tag, current),
+                        MB_YESNO | MB_ICONINFORMATION,
+                    ) == IDYES
+                {
+                    let download =
+                        update::download_installer(self.hwnd, url.to_owned(), tag.clone());
+                    self.update_download = Some((download, release.html_url));
+                }
+            } else {
+                self.offer_release_page(
+                    &release.html_url,
+                    t(
+                        &format!("发现新版本 {tag}，是否打开 GitHub 发布页？"),
+                        &format!("Version {tag} is available. Open the GitHub release page?"),
+                    ),
                 );
             }
         } else {
@@ -1623,6 +1635,15 @@ impl App {
             } else {
                 self.message(message, MB_ICONINFORMATION);
             }
+        }
+    }
+
+    fn offer_release_page(&self, url: &str, prompt: &str) {
+        if self.message(prompt, MB_YESNO | MB_ICONINFORMATION) == IDYES && !shell::open_url(url) {
+            self.message(
+                t("无法打开发布页。", "Could not open the release page."),
+                MB_ICONWARNING,
+            );
         }
     }
 
@@ -1652,6 +1673,29 @@ impl App {
     fn process(&mut self, a: Action) -> io::Result<bool> {
         match a {
             Action::UpdateResult => self.update_result(),
+            Action::UpdateDownloaded => {
+                let Some((rx, page)) = &self.update_download else {
+                    return Ok(true);
+                };
+                let Ok(download) = rx.try_recv() else {
+                    return Ok(true);
+                };
+                let result = download
+                    .map_err(io::Error::other)
+                    .and_then(|msi| update::launch_msi_upgrade(&msi, &env::current_exe()?));
+                let Err(error) = result else {
+                    return Ok(false);
+                };
+                log(&format!("自动更新失败 {error}"));
+                self.offer_release_page(
+                    page,
+                    t(
+                        "下载失败或无法启动安装程序，是否打开 GitHub 发布页？",
+                        "Could not download or launch the installer. Open the GitHub release page?",
+                    ),
+                );
+                self.update_download = None;
+            }
             Action::SaveIcons => {
                 self.save_pending = false;
                 self.save_icons();
@@ -1715,24 +1759,35 @@ impl App {
             Action::DesktopRaised => {
                 if host::is_desktop_raised() {
                     self.arrange_fences(true);
-                    // SAFETY: 控制器存活，同一编号重置一次性计时，等待 Win+D 动画结束。
-                    unsafe {
-                        SetTimer(self.hwnd, DESKTOP_SETTLE_TIMER, 80, None);
-                    }
+                }
+                // 前台通知可能早于 WorkerW 抬升，即使首次未命中也复查。
+                self.desktop_settle_remaining = 2;
+                // SAFETY: 控制器存活，相同编号重置一次性定时器。
+                unsafe {
+                    SetTimer(self.hwnd, DESKTOP_SETTLE_TIMER, 60, None);
                 }
             }
-            Action::DesktopSettled => {
+            Action::DesktopSettled if self.desktop_settle_remaining > 0 => {
+                self.desktop_settle_remaining -= 1;
                 if host::is_desktop_raised() {
                     self.arrange_fences(true);
                 }
+                if self.desktop_settle_remaining > 0 {
+                    // SAFETY: 控制器已取消首个定时器，再等待动画稳定。
+                    unsafe {
+                        SetTimer(self.hwnd, DESKTOP_SETTLE_TIMER, 160, None);
+                    }
+                }
             }
-            Action::AppForeground => {
+            Action::AppForeground if !host::is_desktop_raised() => {
+                self.desktop_settle_remaining = 0;
                 // SAFETY: 仅取消当前控制器的桌面定时器。
                 unsafe {
                     KillTimer(self.hwnd, DESKTOP_SETTLE_TIMER);
                 }
                 self.arrange_fences(false);
             }
+            Action::DesktopSettled | Action::AppForeground => {}
             Action::ToggleHotkey => {
                 if !self.hidden
                     && self
@@ -1839,6 +1894,8 @@ pub fn run(reset: bool) -> io::Result<()> {
         cache: Rc::new(RefCell::new(IconCache::load(
             &config_dir().join("icons.bin"),
         ))),
+        desktop_settle_remaining: 0,
+        update_download: None,
         update_check: None,
         save_pending: false,
         device_lost: false,
